@@ -102,7 +102,7 @@ export default {
   voiceHint:
     "Pause, and your AI responds. Capture pauses during replies to reduce echo.",
   backgroundHint:
-    "Calls end when the app goes into the background or the screen locks.",
+    "Android calls continue in the background and with the screen locked. Return or hang up from the notification. Browser calls end in the background.",
   setupSteps:
     "Requires KiraAI 3.4.0+ and Phone Call 1.2.0. Configure STT, LLM and TTS, then select an existing IM session.",
   notPhone: "Voice calls with your AI over the internet. No telephone numbers.",
@@ -173,4 +173,11 @@ export default {
   preparationTimeout: "Call preparation timed out. Please dial again.",
   taskHint:
     "Delegate tasks to the main agent during calls. Results are spoken when idle; delegated tasks continue after hangup.",
+  backgroundCallFailed:
+    "Could not start background calling. Return to the app and call again.",
+  backgroundServiceStopped:
+    "The system stopped the call service. The call has ended.",
+  callNotificationChannel: "Ongoing calls",
+  callNotificationTitle: "KiraAI call in progress",
+  callNotificationText: "Switch apps or lock the screen. Tap to return to your call.",
 };

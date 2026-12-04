@@ -94,7 +94,8 @@ export default {
   howItWorks: "靠近一点，刚刚好。",
   voiceMode: "免按键 · 自然轮流对话",
   voiceHint: "你停顿后，AI 会接着回应。回复期间暂停收音，减少回声。",
-  backgroundHint: "切换到后台或锁屏会结束通话。",
+  backgroundHint:
+    "Android 通话可在后台和锁屏时继续；通知栏可返回或结束通话。浏览器切后台会结束通话。",
   setupSteps:
     "需要 KiraAI 3.4.0 以上与 AI 通话插件 1.2.0，配置 STT、LLM、TTS 后选择已有 IM 会话。",
   notPhone: "这是与 AI 的网络语音通话，不拨打真实电话号码。",
@@ -156,4 +157,11 @@ export default {
   preparationTimeout: "等待通话准备超时，请重新拨号。",
   taskHint:
     "通话可委托主代理办事，结果会在空闲时播报；挂断后已委托的任务仍会继续。",
+  backgroundCallFailed:
+    "无法启动后台通话，请返回 App 后重新拨号。",
+  backgroundServiceStopped:
+    "系统已停止通话服务，本次通话已结束。",
+  callNotificationChannel: "进行中的通话",
+  callNotificationTitle: "KiraAI 通话进行中",
+  callNotificationText: "可切换应用或锁屏，轻触返回通话。",
 };

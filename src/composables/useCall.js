@@ -17,6 +17,13 @@ import {
   clearCredentials,
 } from "../services/credentials";
 
+import {
+  supportsBackgroundCall,
+  startBackgroundCall,
+  stopBackgroundCall,
+  bindBackgroundCall,
+} from "../services/backgroundCall";
+
 const busy = ref(false);
 
 const state = reactive({
@@ -87,6 +94,8 @@ const knownErrors = new Set([
   "credentialSaveFailed",
   "credentialClearFailed",
   "autoConnectFailed",
+  "backgroundCallFailed",
+  "backgroundServiceStopped",
 ]);
 function report(error) {
   console.error("KiraAI Call:", error);
@@ -426,6 +435,7 @@ async function startCall() {
   connectedAt = null;
   busy.value = false;
   recorder = createRecorder({
+    externalClock: supportsBackgroundCall(),
     onUtterance: utterance,
     onActivity: (value) => {
       state.voice = value;
@@ -455,6 +465,13 @@ async function startCall() {
   player.mute(!state.audio);
   let timeout;
   try {
+    await startBackgroundCall({
+      channel: t("callNotificationChannel"),
+      title: t("callNotificationTitle"),
+      text: t("callNotificationText"),
+      hangup: t("hangup"),
+    });
+    if (current !== generation || !state.active) return;
     const ready = await Promise.race([
       Promise.all([recorder.init(), refreshContact()]),
       new Promise((_, reject) => {
@@ -538,8 +555,12 @@ async function endCall(interrupted = false) {
   if (connectedAt)
     state.duration = Math.floor((Date.now() - connectedAt) / 1000);
   try {
-    await recorder?.dispose();
-    recorder = null;
+    try {
+      await recorder?.dispose();
+    } finally {
+      recorder = null;
+      await stopBackgroundCall();
+    }
     if (connectedAt)
       await addRecord({
         id: crypto.randomUUID(),
@@ -651,7 +672,7 @@ export function useCall() {
 }
 export async function bindLifecycle(onBack) {
   const onVisibility = () => {
-    if (document.hidden && state.active) {
+    if (!supportsBackgroundCall() && document.hidden && state.active) {
       void endCall(true);
       state.error = t("backgroundEnded");
     }
@@ -662,10 +683,26 @@ export async function bindLifecycle(onBack) {
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("pagehide", onPageHide);
   const handles = [];
+  const removeBackground = await bindBackgroundCall({
+    onTick: () => {
+      if (!state.active) return;
+      recorder?.tick();
+      if (connectedAt !== null)
+        state.duration = Math.floor((Date.now() - connectedAt) / 1000);
+    },
+    onHangup: () => {
+      void endCall();
+    },
+    onStopped: () => {
+      if (!state.active) return;
+      report(new Error("backgroundServiceStopped"));
+      void endCall(true);
+    },
+  });
   if (Capacitor.isNativePlatform()) {
     handles.push(
       await App.addListener("appStateChange", ({ isActive }) => {
-        if (!isActive && state.active) {
+        if (!supportsBackgroundCall() && !isActive && state.active) {
           void endCall(true);
           state.error = t("backgroundEnded");
         }
@@ -674,6 +711,7 @@ export async function bindLifecycle(onBack) {
     handles.push(
       await App.addListener("backButton", () => {
         if (state.captions) state.captions = false;
+        else if (state.active && supportsBackgroundCall()) App.minimizeApp();
         else if (state.active) void endCall();
         else if (!onBack()) App.exitApp();
       }),
@@ -683,6 +721,7 @@ export async function bindLifecycle(onBack) {
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("pagehide", onPageHide);
     handles.forEach((handle) => handle.remove());
+    void removeBackground();
     void disconnect({ forget: false });
   };
 }
