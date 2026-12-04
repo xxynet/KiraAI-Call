@@ -1,4 +1,10 @@
-export function createRecorder({ onUtterance, onActivity, onLevel, onError }) {
+export function createRecorder({
+  onUtterance,
+  onActivity,
+  onLevel,
+  onError,
+  externalClock = false,
+}) {
   let stream,
     recorder,
     context,
@@ -161,7 +167,7 @@ export function createRecorder({ onUtterance, onActivity, onLevel, onError }) {
         stream.getTracks().forEach((track) => {
           track.onended = () => onError(new Error("microphoneEnded"));
         });
-        timer = setInterval(detect, 50);
+        if (!externalClock) timer = setInterval(detect, 50);
         return true;
       } catch (error) {
         await dispose();
@@ -173,6 +179,7 @@ export function createRecorder({ onUtterance, onActivity, onLevel, onError }) {
       listening = true;
       segment();
     },
+    tick: detect,
     pause,
     mute(value) {
       stream?.getAudioTracks().forEach((track) => {

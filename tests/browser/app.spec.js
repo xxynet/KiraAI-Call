@@ -1025,3 +1025,180 @@ test("通话屏滚动时标题栏固定在顶部", async ({ page }) => {
   await page.getByRole("button", { name: "结束通话", exact: true }).click();
   await expect.poll(() => packets(mock, "hangup").length).toBe(1);
 });
+
+// Model the native bridge contract; physical Android lifecycle tests are still required.
+async function mockAndroidCall(page, { failStart = false, delayStart = false } = {}) {
+  await page.addInitScript(({ failStart, delayStart }) => {
+    const listeners = new Map(), preferences = new Map();
+    let nextId = 0, clock, pendingStart, credential = null;
+    window.__nativeCall = { active: false, starts: 0, stops: 0, minimized: 0 };
+    window.__emitNative = (plugin, name, value = {}) => {
+      for (const listener of listeners.values())
+        if (listener.plugin === plugin && listener.name === name) listener.callback(value);
+    };
+    window.androidBridge = {};
+    const methods = {
+      AppAppearance: ["ready", "setTheme"],
+      Preferences: ["get", "set"],
+      CredentialVault: ["read", "save", "clear"],
+      App: ["minimizeApp", "exitApp"],
+      CallBackground: ["start", "stop"],
+    };
+    window.Capacitor = {
+      PluginHeaders: Object.entries(methods).map(([name, names]) => ({
+        name,
+        methods: [
+          ...names.map((name) => ({ name, rtype: "promise" })),
+          { name: "addListener", rtype: "callback" },
+          { name: "removeListener", rtype: "promise" },
+        ],
+      })),
+      nativeCallback(plugin, method, options, callback) {
+        const id = String(++nextId);
+        listeners.set(id, { plugin, name: options.eventName, callback });
+        return Promise.resolve(id);
+      },
+      async nativePromise(plugin, method, options = {}) {
+        if (method === "removeListener") { listeners.delete(options.callbackId); return; }
+        if (plugin === "Preferences") {
+          if (method === "get") return { value: preferences.get(options.key) ?? null };
+          preferences.set(options.key, options.value);
+        }
+        if (plugin === "CredentialVault") {
+          if (method === "read") return { value: credential };
+          credential = method === "save" ? options.value : null;
+        }
+        if (plugin === "App" && method === "minimizeApp") {
+          window.__nativeCall.minimized++;
+          window.__emitNative("App", "appStateChange", { isActive: false });
+        }
+        if (plugin !== "CallBackground") return;
+        if (method === "start") {
+          window.__nativeCall.starts++;
+          window.__nativeCall.copy = options;
+          if (failStart) throw new Error("Foreground service rejected by Android");
+          if (delayStart)
+            await new Promise((resolve, reject) => { pendingStart = { resolve, reject }; });
+          window.__nativeCall.active = true;
+          clock = setInterval(() => window.__emitNative("CallBackground", "tick"), 50);
+        } else if (method === "stop") {
+          window.__nativeCall.stops++;
+          window.__nativeCall.active = false;
+          clearInterval(clock);
+          if (pendingStart) {
+            pendingStart.reject(Object.assign(new Error("Call start was cancelled"), { code: "CANCELLED" }));
+            pendingStart = null;
+          }
+        }
+      },
+    };
+  }, { failStart, delayStart });
+}
+
+test("Android 切后台和返回键保留原通话，可继续上传和播放并从通知挂断", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await mockAndroidCall(page);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.__emitNative("App", "appStateChange", { isActive: false });
+    window.__emitNative("App", "backButton");
+  });
+  await expect.poll(() => page.evaluate(() => window.__nativeCall.minimized)).toBe(1);
+  expect(await page.evaluate(() => window.__stoppedTracks)).toBe(0);
+  expect(packets(mock, "hangup")).toHaveLength(0);
+  await page.evaluate(() => window.__speak(true));
+  await page.waitForTimeout(450);
+  await page.evaluate(() => window.__speak(false));
+  await expect.poll(() => packets(mock, "audio_end").length).toBe(1);
+  mock.peers[0].send(JSON.stringify({ type: "audio", id: "background-reply", data: "YQ==", mime: "audio/mpeg" }));
+  await expect(page.locator(".call-status")).toContainText("正在说话");
+  await page.evaluate(() => window.__audio.onended());
+  await expect.poll(() => packets(mock, "playback_done")).toContainEqual({
+    type: "playback_done", id: "background-reply", status: "ended",
+  });
+  mock.peers[0].send(JSON.stringify({ type: "status", state: "idle" }));
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await page.evaluate(() => window.__emitNative("App", "appStateChange", { isActive: true }));
+  expect(packets(mock, "start")).toHaveLength(1);
+  expect(await page.evaluate(() => window.__nativeCall.active)).toBe(true);
+  await page.evaluate(() => window.__emitNative("CallBackground", "hangup"));
+  await expect(page.locator(".in-call-shell")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__nativeCall.active)).toBe(false);
+  await expect.poll(() => page.evaluate(() => window.__stoppedTracks)).toBe(1);
+  await expect.poll(() => packets(mock, "hangup").length).toBe(1);
+});
+
+test("Android 前台服务启动失败不建立通话或遗留录音", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await mockAndroidCall(page, { failStart: true });
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("无法启动后台通话");
+  await expect(page.getByRole("alert")).toContainText("Foreground service rejected by Android");
+  await expect.poll(() => page.evaluate(() => window.__nativeCall.stops)).toBe(1);
+  expect(await page.evaluate(() => window.__mediaRequests)).toBe(0);
+  expect(mock.peers).toHaveLength(0);
+});
+
+test("Android 等待原生授权或服务期间挂断不会启动迟到的录音", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await mockAndroidCall(page, { delayStart: true });
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__nativeCall.starts)).toBe(1);
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__nativeCall.stops)).toBe(1);
+  expect(await page.evaluate(() => window.__mediaRequests)).toBe(0);
+  expect(await page.evaluate(() => window.__nativeCall.active)).toBe(false);
+  expect(mock.peers).toHaveLength(0);
+});
+
+for (const reason of ["service", "authentication", "permission"]) {
+  test("Android 通话异常清理前台服务和麦克风: " + reason, async ({ page }) => {
+    const mock = await mockBackend(page, { denied: reason === "permission" });
+    await mockAndroidCall(page);
+    await page.goto("/");
+    await connect(page);
+    await page.getByRole("button", { name: "拨号", exact: true }).click();
+    if (reason !== "permission") {
+      await expect(page.locator(".call-status")).toContainText("正在聆听");
+      if (reason === "service")
+        await page.evaluate(() => window.__emitNative("CallBackground", "stopped"));
+      else mock.peers[0].close({ code: 4003, reason: "Invalid token" });
+    }
+    await expect(page.locator(".in-call-shell")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__nativeCall.active)).toBe(false);
+    await expect.poll(() => page.evaluate(() => window.__nativeCall.stops)).toBe(1);
+    expect(await page.evaluate(() => window.__stoppedTracks)).toBe(reason === "permission" ? 0 : 1);
+    await expect(page.getByRole("alert")).toContainText(
+      reason === "service" ? "系统已停止通话服务" : reason === "authentication" ? "会话已失效" : "麦克风权限被拒绝",
+    );
+  });
+}
+
+
+test("Android 后台断线只恢复原通话且不重复启动服务", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await mockAndroidCall(page);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await page.evaluate(() => window.__emitNative("App", "appStateChange", { isActive: false }));
+  mock.peers[0].close({ code: 1012, reason: "Service restart" });
+  await expect.poll(() => packets(mock, "start").length).toBe(2);
+  expect(packets(mock, "start")[1]).toEqual({ type: "start", call_id: "call-for-test" });
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  expect(await page.evaluate(() => window.__nativeCall.starts)).toBe(1);
+  expect(await page.evaluate(() => window.__stoppedTracks)).toBe(0);
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__nativeCall.stops)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__stoppedTracks)).toBe(1);
+});

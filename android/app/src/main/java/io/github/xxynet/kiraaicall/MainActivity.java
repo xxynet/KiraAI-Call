@@ -45,6 +45,7 @@ public class MainActivity extends BridgeActivity {
         appearanceMode = readAppearanceMode();
         registerPlugin(CredentialVaultPlugin.class);
         registerPlugin(AppAppearancePlugin.class);
+        registerPlugin(CallBackgroundPlugin.class);
         super.onCreate(savedInstanceState);
         // Retain the overlay without blocking the WebView's first draw or compositor callbacks.
         splash.setOnExitAnimationListener(provider -> {
