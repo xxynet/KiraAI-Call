@@ -1,0 +1,74 @@
+import groovy.json.JsonSlurper
+apply plugin: 'com.android.application'
+
+def configOverride = System.getenv('KIRAAI_ANDROID_CONFIG')
+def userData = System.getenv('LOCALAPPDATA') ?: new File(System.getProperty('user.home'), 'AppData/Local').path
+def localFile = configOverride ? new File(configOverride) : new File(userData, 'KiraAI-Call/android.json')
+if (!localFile.isAbsolute()) throw new GradleException('KIRAAI_ANDROID_CONFIG must be an absolute path.')
+def config = localFile.exists() ? new JsonSlurper().parse(localFile) : [:]
+def releaseKey = config.signing ?: [:]
+def configuredKey = releaseKey.storeFile ? new File(releaseKey.storeFile as String) : null
+def keyFile = configuredKey ? (configuredKey.isAbsolute() ? configuredKey : new File(localFile.parentFile, releaseKey.storeFile as String)) : null
+android {
+    namespace = "io.github.xxynet.kiraaicall"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "io.github.xxynet.kiraaicall"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode 112
+        versionName "1.1.2"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        localDemo {
+            if (keyFile) storeFile = keyFile
+            storePassword = releaseKey.storePassword ?: ''
+            keyAlias = releaseKey.keyAlias ?: ''
+            keyPassword = releaseKey.keyPassword ?: ''
+            enableV1Signing = false
+            enableV2Signing = true
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.localDemo
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

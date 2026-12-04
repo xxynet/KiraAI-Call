@@ -1,0 +1,19 @@
+{
+  "appId": "io.github.xxynet.kiraaicall",
+  "appName": "KiraAI Call",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "backgroundColor": "#f8fafb",
+    "allowMixedContent": true
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "DEFAULT",
+      "insetsHandling": "disable"
+    }
+  }
+}

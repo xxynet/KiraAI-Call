@@ -1,0 +1,688 @@
+import { reactive, computed, ref } from "vue";
+import { App } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
+import {
+  authenticate,
+  request,
+  normalizeServer,
+  loadSessions,
+} from "../services/api";
+import { createCallSocket } from "../services/socket";
+import { createRecorder } from "../services/recorder";
+import { createPlayer } from "../services/player";
+import { settings, addRecord, saveSettings, t } from "./useSettings";
+import {
+  readCredentials,
+  saveCredentials,
+  clearCredentials,
+} from "../services/credentials";
+
+const busy = ref(false);
+
+const state = reactive({
+  ready: false,
+  checking: false,
+  remembered: false,
+  rememberedServer: "",
+  sessions: [],
+  sessionsLoading: false,
+  selectedSession: "",
+  boundSession: null,
+  callReady: false,
+  active: false,
+  ending: false,
+  status: "idle",
+  muted: false,
+  audio: true,
+  captions: false,
+  clearing: false,
+  voice: false,
+  level: 0,
+  duration: 0,
+  error: "",
+  persona: null,
+  avatar: "",
+  messages: [],
+});
+let token = "",
+  server = "",
+  socket,
+  recorder,
+  player,
+  generation = 0,
+  authGeneration = 0,
+  connectedAt = null,
+  durationTimer,
+  responseTimer,
+  clearTimer,
+  authController,
+  avatarController,
+  sessionsController,
+  sessionsGeneration = 0,
+  sessionsError = "",
+  resumedConnection = false;
+const playbackReceipts = new Map();
+const receivedAudio = new Set();
+const knownErrors = new Set([
+  "invalidServer",
+  "invalidSessionsResponse",
+  "sessionRequired",
+  "callResumeUnavailable",
+  "audioTooLarge",
+  "preparationTimeout",
+  "invalidLoginResponse",
+  "unsupportedAudio",
+  "microphoneEnded",
+  "recordingFailed",
+  "playbackFailed",
+  "playbackTimeout",
+  "invalidAudio",
+  "microphoneTimeout",
+  "pipelineTimeout",
+  "reconnectFailed",
+  "socketClosed",
+  "socketBackpressure",
+  "clearTimedOut",
+  "credentialReadFailed",
+  "credentialSaveFailed",
+  "credentialClearFailed",
+  "autoConnectFailed",
+]);
+function report(error) {
+  console.error("KiraAI Call:", error);
+  state.error = knownErrors.has(error.message)
+    ? t(error.message) + (error.cause?.message ? " " + error.cause.message : "")
+    : error.name === "NotAllowedError"
+      ? t("permissionDenied")
+      : error.name === "NotFoundError"
+        ? t("micPermission")
+        : error.status === 401 || error.status === 403 || error.code === 4003
+          ? t("authExpired")
+          : error.code === 1011
+            ? t("pluginUnavailable")
+            : error instanceof TypeError
+              ? t("networkError") + " " + error.message
+              : error.message || t("connectionError");
+  if ([401, 403].includes(error.status) || error.code === 4003) {
+    token = "";
+    state.ready = false;
+  }
+}
+function resetAvatar() {
+  if (state.avatar) URL.revokeObjectURL(state.avatar);
+  state.avatar = "";
+}
+async function refreshAvatar(persona, current) {
+  avatarController?.abort();
+  avatarController = new AbortController();
+  if (!persona?.id || !persona.reference_image_path) return;
+  try {
+    const blob = await request(
+      server,
+      "/api/personas/" + encodeURIComponent(persona.id) + "/reference-image",
+      { token, blob: true, signal: avatarController.signal },
+    );
+    if (current === authGeneration && blob.type.startsWith("image/")) {
+      resetAvatar();
+      state.avatar = URL.createObjectURL(blob);
+    }
+  } catch (error) {
+    if (error.name !== "AbortError")
+      console.warn("Persona avatar unavailable", error);
+  }
+}
+async function refreshContact() {
+  if (!token) return false;
+  const current = authGeneration;
+  try {
+    const persona = await request(server, "/api/personas/active", {
+      token,
+    }).catch((error) => {
+      if (error.status === 404) return null;
+      throw error;
+    });
+    if (current !== authGeneration) return false;
+    state.persona = persona;
+    resetAvatar();
+    void refreshAvatar(persona, current);
+    return true;
+  } catch (error) {
+    report(error);
+    return false;
+  }
+}
+async function connect(value, accessToken = "") {
+  if (state.active) return false;
+  const current = ++authGeneration;
+  authController?.abort();
+  authController = new AbortController();
+  state.checking = true;
+  state.error = "";
+  state.ready = false;
+  token = "";
+  sessionsController?.abort();
+  sessionsGeneration++;
+  state.sessionsLoading = false;
+  state.sessions = [];
+  state.selectedSession = "";
+  try {
+    const base = normalizeServer(value);
+    let effectiveToken = accessToken;
+    if (!effectiveToken) {
+      const saved = await readCredentials();
+      if (current !== authGeneration) return false;
+      if (saved?.server === base) effectiveToken = saved.accessToken;
+    }
+    const result = await authenticate(
+      base,
+      effectiveToken,
+      authController.signal,
+    );
+    if (current !== authGeneration) return false;
+    token = result.token;
+    server = base;
+    settings.server = base;
+    state.persona = result.persona;
+    resetAvatar();
+    void refreshAvatar(result.persona, current);
+    await saveSettings();
+    if (current !== authGeneration) return false;
+    try {
+      await saveCredentials(base, result.authEnabled ? effectiveToken : "");
+      if (current !== authGeneration) return false;
+      state.remembered = true;
+      state.rememberedServer = base;
+    } catch (error) {
+      if (current !== authGeneration) return false;
+      report(new Error("credentialSaveFailed", { cause: error }));
+    }
+    state.ready = true;
+    state.status = "idle";
+    await refreshSessions();
+    return current === authGeneration && state.ready;
+  } catch (error) {
+    if (current === authGeneration && error.name !== "AbortError")
+      report(error);
+    return false;
+  } finally {
+    if (current === authGeneration) state.checking = false;
+  }
+}
+async function restoreConnection() {
+  const current = authGeneration;
+  try {
+    const saved = await readCredentials();
+    if (current !== authGeneration || !saved || state.checking || state.active)
+      return;
+    state.remembered = true;
+    state.rememberedServer = saved.server;
+    const attempt = authGeneration + 1;
+    const connected = await connect(saved.server, saved.accessToken);
+    if (
+      attempt === authGeneration &&
+      !connected &&
+      state.remembered &&
+      state.error
+    )
+      state.error = t("autoConnectFailed") + " " + state.error;
+  } catch (error) {
+    if (current === authGeneration)
+      report(new Error("credentialReadFailed", { cause: error }));
+  }
+}
+async function refreshSessions() {
+  if (!state.ready || !token || state.active || state.ending) return;
+  const current = ++sessionsGeneration;
+  const auth = authGeneration;
+  sessionsController?.abort();
+  const controller = new AbortController();
+  sessionsController = controller;
+  state.sessionsLoading = true;
+  try {
+    const sessions = await loadSessions(server, token, controller.signal);
+    if (current !== sessionsGeneration || auth !== authGeneration) return;
+    state.sessions = sessions;
+    if (state.error === sessionsError) state.error = "";
+    sessionsError = "";
+    if (!sessions.some((session) => session.id === state.selectedSession))
+      state.selectedSession = "";
+  } catch (error) {
+    if (
+      current === sessionsGeneration &&
+      auth === authGeneration &&
+      error.name !== "AbortError"
+    ) {
+      state.sessions = [];
+      state.selectedSession = "";
+      report(error);
+      sessionsError = state.error;
+    }
+  } finally {
+    if (current === sessionsGeneration) state.sessionsLoading = false;
+  }
+}
+function availability(available) {
+  if (state.active && state.callReady && socket?.isOpen())
+    socket.sendControl("availability", { available });
+}
+function playbackDone(id, status) {
+  if (id == null) return;
+  playbackReceipts.set(id, status);
+  if (socket?.isOpen() && state.callReady)
+    socket.sendControl("playback_done", { id, status });
+}
+function listen() {
+  if (
+    !state.active ||
+    !state.callReady ||
+    !socket?.isOpen() ||
+    busy.value ||
+    state.clearing ||
+    player?.isPlaying()
+  )
+    return;
+  state.status = "listening";
+  if (!state.muted) recorder?.resume();
+  availability(true);
+}
+function pendingTimeout(preparing = false) {
+  clearTimeout(responseTimer);
+  responseTimer = setTimeout(() => {
+    report(new Error(preparing ? "preparationTimeout" : "pipelineTimeout"));
+    void endCall(true);
+  }, 610000);
+}
+async function utterance(blob) {
+  if (
+    !state.active ||
+    !state.callReady ||
+    state.muted ||
+    busy.value ||
+    state.clearing ||
+    !socket?.isOpen()
+  )
+    return;
+  busy.value = true;
+  availability(false);
+  recorder.pause();
+  state.voice = false;
+  state.status = "thinking";
+  pendingTimeout();
+  const current = generation;
+  try {
+    const buffer = await blob.arrayBuffer();
+    if (current !== generation || !state.active) return;
+    socket.sendAudio(buffer, blob.type, crypto.randomUUID());
+  } catch (error) {
+    if (current === generation) {
+      report(error);
+      void endCall(true);
+    }
+  }
+}
+function handleMessage(data) {
+  if (!state.active || !data || typeof data !== "object") return;
+  if (data.type === "ready") {
+    state.callReady = true;
+    busy.value = data.busy === true;
+    clearTimeout(responseTimer);
+    if (connectedAt === null) {
+      connectedAt = Date.now();
+      durationTimer = setInterval(() => {
+        state.duration = Math.floor((Date.now() - connectedAt) / 1000);
+      }, 500);
+    }
+    for (const [id, status] of playbackReceipts)
+      socket.sendControl("playback_done", { id, status });
+    if (resumedConnection) {
+      state.messages.push({
+        id: crypto.randomUUID(),
+        role: "system",
+        text: t("reconnected"),
+      });
+      resumedConnection = false;
+    }
+    if (busy.value) {
+      state.status = "thinking";
+      pendingTimeout();
+    } else listen();
+  } else if (data.type === "status" && state.callReady) {
+    if (["thinking", "speaking"].includes(data.state)) {
+      busy.value = true;
+      recorder.pause();
+      state.voice = false;
+      state.status = data.state;
+      pendingTimeout();
+    }
+    if (data.state === "idle") {
+      busy.value = false;
+      clearTimeout(responseTimer);
+      listen();
+    }
+  } else if (
+    data.type === "transcript" &&
+    ["user", "assistant"].includes(data.role) &&
+    typeof data.text === "string"
+  ) {
+    state.messages.push({
+      id: crypto.randomUUID(),
+      role: data.role,
+      text: data.text,
+    });
+    if (state.messages.length > 300) state.messages.shift();
+  } else if (
+    data.type === "audio" &&
+    typeof data.data === "string" &&
+    typeof data.mime === "string"
+  ) {
+    if (data.id != null && receivedAudio.has(data.id)) {
+      if (playbackReceipts.has(data.id))
+        playbackDone(data.id, playbackReceipts.get(data.id));
+      return;
+    }
+    if (data.id != null) receivedAudio.add(data.id);
+    recorder.pause();
+    state.voice = false;
+    availability(false);
+    player.enqueue(data.data, data.mime, data.id);
+  } else if (data.type === "error") {
+    report(
+      new Error(
+        typeof data.message === "string" ? data.message : t("serverError"),
+      ),
+    );
+    if (data.fatal) void endCall(true);
+  } else if (data.type === "cleared") {
+    clearTimeout(clearTimer);
+    state.clearing = false;
+    busy.value = false;
+    state.messages = [];
+    listen();
+  }
+}
+async function startCall() {
+  if (!state.ready || !token || state.active || state.ending) return;
+  const session = state.sessions.find(
+    (item) => item.id === state.selectedSession,
+  );
+  if (!session || state.sessionsLoading) {
+    report(new Error("sessionRequired"));
+    return;
+  }
+  const current = ++generation;
+  state.boundSession = { ...session };
+  state.callReady = false;
+  playbackReceipts.clear();
+  receivedAudio.clear();
+  resumedConnection = false;
+  state.active = true;
+  state.error = "";
+  state.status = "connecting";
+  state.duration = 0;
+  state.messages = [];
+  state.muted = false;
+  state.clearing = false;
+  state.voice = false;
+  connectedAt = null;
+  busy.value = false;
+  recorder = createRecorder({
+    onUtterance: utterance,
+    onActivity: (value) => {
+      state.voice = value;
+      if (value) availability(false);
+    },
+    onLevel: (value) => {
+      state.level = value;
+    },
+    onError: (error) => {
+      report(error);
+      void endCall(true);
+    },
+  });
+  player = createPlayer({
+    onState: (playing) => {
+      if (!state.active) return;
+      if (playing) {
+        state.voice = false;
+        recorder.pause();
+        availability(false);
+        state.status = "speaking";
+      } else listen();
+    },
+    onError: report,
+    onClipEnd: playbackDone,
+  });
+  player.mute(!state.audio);
+  let timeout;
+  try {
+    const ready = await Promise.race([
+      Promise.all([recorder.init(), refreshContact()]),
+      new Promise((_, reject) => {
+        timeout = setTimeout(
+          () => reject(new Error("microphoneTimeout")),
+          20000,
+        );
+      }),
+    ]);
+    clearTimeout(timeout);
+    if (current !== generation || !state.active) return;
+    if (!ready.every(Boolean)) {
+      await endCall(true);
+      return;
+    }
+    socket = createCallSocket({
+      server,
+      token,
+      sessionId: state.boundSession.id,
+      onMessage: (data) => {
+        if (current === generation) handleMessage(data);
+      },
+      onError: (error) => {
+        report(error);
+        if (error.fatal) void endCall(true);
+      },
+      onState: (connection, resumed) => {
+        if (current !== generation || !state.active) return;
+        if (connection === "connected") {
+          resumedConnection = resumed;
+          state.callReady = false;
+          state.clearing = false;
+          clearTimeout(clearTimer);
+          state.status = resumed ? "reconnecting" : "connecting";
+          pendingTimeout(true);
+        } else {
+          state.callReady = false;
+          state.clearing = false;
+          clearTimeout(clearTimer);
+          state.voice = false;
+          recorder.pause();
+          player.stop();
+          busy.value = false;
+          clearTimeout(responseTimer);
+          state.status =
+            connection === "reconnecting" ? "reconnecting" : "connecting";
+        }
+      },
+    });
+    socket.connect();
+  } catch (error) {
+    if (current === generation) {
+      report(error);
+      await endCall(true);
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function endCall(interrupted = false) {
+  if (!state.active || state.ending) return;
+  state.ending = true;
+  availability(false);
+  player?.stop();
+  if (socket?.isOpen()) socket.sendControl("hangup");
+  state.callReady = false;
+  state.active = false;
+  state.captions = false;
+  generation++;
+  busy.value = false;
+  state.clearing = false;
+  state.voice = false;
+  state.level = 0;
+  clearInterval(durationTimer);
+  clearTimeout(responseTimer);
+  clearTimeout(clearTimer);
+  socket?.disconnect();
+  socket = null;
+  player?.stop();
+  player = null;
+  if (connectedAt)
+    state.duration = Math.floor((Date.now() - connectedAt) / 1000);
+  try {
+    await recorder?.dispose();
+    recorder = null;
+    if (connectedAt)
+      await addRecord({
+        id: crypto.randomUUID(),
+        name: state.persona?.name || t("assistant"),
+        sessionId: state.boundSession?.id,
+        sessionTitle: state.boundSession?.title || "",
+        date: new Date(connectedAt).toISOString(),
+        duration: state.duration,
+        interrupted,
+        messages: settings.saveCaptions
+          ? state.messages.map((item) => ({ ...item }))
+          : [],
+      });
+  } catch (error) {
+    report(error);
+  } finally {
+    connectedAt = null;
+    state.status = "ended";
+    state.ending = false;
+    state.muted = false;
+  }
+}
+function toggleMute() {
+  if (!state.active || !state.callReady || !socket?.isOpen()) return;
+  state.muted = !state.muted;
+  recorder?.mute(state.muted);
+  listen();
+}
+function toggleAudio() {
+  state.audio = !state.audio;
+  player?.mute(!state.audio);
+}
+function clearContext() {
+  if (
+    !state.active ||
+    !state.callReady ||
+    busy.value ||
+    state.clearing ||
+    player?.isPlaying() ||
+    !socket?.isOpen()
+  )
+    return;
+  state.clearing = true;
+  availability(false);
+  recorder.pause();
+  try {
+    socket.clear();
+    clearTimer = setTimeout(() => {
+      report(new Error("clearTimedOut"));
+      void endCall(true);
+    }, 10000);
+  } catch (error) {
+    state.clearing = false;
+    report(error);
+    void endCall(true);
+  }
+}
+async function disconnect({ forget = true } = {}) {
+  await endCall();
+  authGeneration++;
+  authController?.abort();
+  avatarController?.abort();
+  sessionsController?.abort();
+  sessionsGeneration++;
+  state.sessionsLoading = false;
+  state.sessions = [];
+  state.selectedSession = "";
+  state.boundSession = null;
+  token = "";
+  server = "";
+  state.ready = false;
+  state.checking = false;
+  state.persona = null;
+  resetAvatar();
+  state.status = "idle";
+  if (forget) {
+    try {
+      await clearCredentials();
+      state.remembered = false;
+      state.rememberedServer = "";
+      state.error = "";
+    } catch (error) {
+      report(new Error("credentialClearFailed", { cause: error }));
+    }
+  }
+}
+export function useCall() {
+  return {
+    state,
+    connect,
+    disconnect,
+    restoreConnection,
+    refreshContact,
+    refreshSessions,
+    startCall,
+    endCall,
+    toggleMute,
+    toggleAudio,
+    clearContext,
+    canClear: computed(
+      () =>
+        state.active &&
+        state.callReady &&
+        !busy.value &&
+        !state.clearing &&
+        state.status === "listening",
+    ),
+  };
+}
+export async function bindLifecycle(onBack) {
+  const onVisibility = () => {
+    if (document.hidden && state.active) {
+      void endCall(true);
+      state.error = t("backgroundEnded");
+    }
+  };
+  const onPageHide = () => {
+    void endCall(true);
+  };
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", onPageHide);
+  const handles = [];
+  if (Capacitor.isNativePlatform()) {
+    handles.push(
+      await App.addListener("appStateChange", ({ isActive }) => {
+        if (!isActive && state.active) {
+          void endCall(true);
+          state.error = t("backgroundEnded");
+        }
+      }),
+    );
+    handles.push(
+      await App.addListener("backButton", () => {
+        if (state.captions) state.captions = false;
+        else if (state.active) void endCall();
+        else if (!onBack()) App.exitApp();
+      }),
+    );
+  }
+  return () => {
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("pagehide", onPageHide);
+    handles.forEach((handle) => handle.remove());
+    void disconnect({ forget: false });
+  };
+}

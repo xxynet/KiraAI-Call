@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Keep the rounded tile within the system splash screen's circular safe area. -->
+    <path android:fillColor="#17AA70"
+        android:pathData="M38,24h32a14,14 0,0 1,14,14v32a14,14 0,0 1,-14,14h-32a14,14 0,0 1,-14,-14v-32a14,14 0,0 1,14,-14z" />
+    <group android:scaleX="1.65" android:scaleY="1.65" android:translateX="34.2" android:translateY="34.2">
+        <path android:fillColor="@android:color/transparent" android:strokeColor="#FFFFFF"
+            android:strokeWidth="1.8" android:strokeLineJoin="round"
+            android:pathData="M7,3H4a1,1 0,0 0,-1,1c0,9.4 7.6,17 17,17a1,1 0,0 0,1,-1v-3l-5,-2 -2,2a14,14 0,0 1,-7,-7l2,-2 -2,-5Z" />
+    </group>
+</vector>

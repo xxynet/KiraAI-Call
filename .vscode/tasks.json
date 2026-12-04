@@ -1,0 +1,25 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "KiraAI: 开发预览",
+      "type": "npm",
+      "script": "dev",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "KiraAI: 构建 APK",
+      "type": "npm",
+      "script": "android:build",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "KiraAI: 浏览器回归",
+      "type": "npm",
+      "script": "test:e2e",
+      "problemMatcher": []
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+# KiraAI Call
+
+Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-plugin-phone-call 1.2.0 与 KiraAI 3.4.0+ 当前源码实现，连接现有服务，不修改后端插件。
+
+## 使用
+
+1. 启动 KiraAI，在 WebUI 中启用 AI 通话插件，配置默认 STT、LLM、TTS 和人设。
+2. 安装 Android APK，打开「设置」。
+3. 填写手机可访问的 KiraAI WebUI 地址，例如 http://192.168.1.10:5267 或 HTTPS 域名；手机中的 localhost 指向手机自身。
+4. 填写 WebUI 访问令牌并连接。若 KiraAI 关闭认证，可留空，App 会使用核心约定的 disabled 哨兵令牌换取会话。
+5. 返回主页选择一个已有 IM 会话后拨号，在系统提示时允许麦克风权限。子代理会话和仅有历史存档的会话不可选；没有可选项时先在 KiraAI 建立 IM 会话，再点击刷新。
+6. 拨号期间等待服务端读取近期历史并生成摘要；收到 ready 后才开始收音和计时。
+
+首次连接成功后，服务器地址和访问令牌会加密保存在当前设备。之后打开 App 会自动换取新的 JWT 并恢复连接，无需重复输入；JWT 本身仅保留在内存。自动恢复连接不会申请麦克风或自动拨号。临时断网、关闭 App 不会删除密钥，点击「退出并清除密钥」才会删除。
+
+设置页密钥留空可复用同一服务器的已保存密钥，输入新值可替换；切换到不同服务器不会发送旧密钥。从最早未保存密钥的版本升级需要成功连接一次；已加密保存密钥的版本可保留原登录信息。服务器地址、语言偏好、通话时间和时长保存在当前设备；「保存之后的通话字幕」默认关闭。不会保存录音文件。
+
+## 功能
+
+- 当前人设名称、认证头像加载；没有参考图时使用名字首字。
+- 自动检测讲话，约 0.8 秒静音后上传完整 WebM 音频片段。
+- 用户说话 → STT → LLM → TTS，回复播放时暂停采集，播放结束自动恢复聆听。
+- 通话计时、麦克风静音、回复声音开关、实时字幕。回复声音开关不切换听筒/扬声器设备。
+- 会话选择、最近消息摘要准备、通话消息写回原会话；清除对话只重置本次通话轮次。
+- 意外断线后携带原通话 ID 恢复上下文和待办，认证失效或原通话失效时停止恢复。
+- 通话可通过插件委托原会话主代理办事，空闲时接收语音结果；已委托任务在挂断后继续。
+- 上报用户讲话/空闲状态，以及完成、静音、失败、停止播放回执；不把静音播放记作已播放完成。
+- 通话记录、可选字幕留存和单条记录删除。
+- 参考通话插件 WebUI 的灰白 / 深色界面、绿色头像光晕、圆形通话控制与红色挂断。
+- 简体中文 / English，手机及桌面响应式布局。外观支持跟随系统、浅色、深色；Android 状态栏背景与界面衔接，文字和原生窗口随外观更新；启动图标使用圆角与系统裁切安全边距。
+- Android 麦克风运行时权限、系统安全区和返回键处理。
+- 启动页保留到 WebView 首屏可绘制，脚本加载期间提供相同图标与主题背景；不等待网络登录才进入界面。
+- 顶部标题栏固定，键盘覆盖固定底栏；输入框通过页面滚动保持可见。
+- Android 使用系统 Keystore 中不可导出的 AES 密钥，对访问令牌做 AES-GCM 加密；只写入应用私有密文文件，I/O 在专用线程执行，应用已关闭系统备份。
+- 浏览器使用 Web Crypto AES-GCM 与 IndexedDB 保存密文和不可导出的 CryptoKey；这属于同源浏览器存储，不等同于 Android Keystore 的系统密钥隔离。
+
+这是 AI 网络语音通话，不提供真实电话号码拨号、来电接听、全双工打断或后台持续通话。切后台、锁屏会结束当前通话并释放麦克风。
+
+## 开发
+
+环境：Node >=22.12，建议 Node 24。
+
+```powershell
+cd KiraAI-Call
+npm ci --registry=https://registry.npmjs.org/
+npm run dev
+```
+
+地址 http://127.0.0.1:5180，Ctrl+C 停止。浏览器通话需要安全上下文与 WebM MediaRecorder，建议新版 Chrome/Edge；当前 App 仅实现 WebM 录制，iOS Safari 的录音格式可能不满足 App 要求，本项目没有承诺 iOS 通话兼容。
+
+| 命令 | 用途 |
+| --- | --- |
+| npm run build | Web 生产构建 |
+| npm run preview | 4180 端口预览生产构建 |
+| npm test | 协议、认证、音频队列及 locale 单元检查 |
+| npm run test:e2e | 构建后在本机 Edge 无头上下文运行浏览器回归 |
+| npm run android:init | 在用户目录初始化 Android 私有配置 |
+| npm run android:doctor | 检查 JDK / Android SDK / Wrapper |
+| npm run android:sync | 构建并同步前端与 Capacitor 插件 |
+| npm run android:signing | 首次生成独立的本地演示签名；不会覆盖已有签名 |
+| npm run android:build | 构建 Release APK 并验证签名 |
+| npm run android:debug | 构建调试 APK |
+| npm run android:open | 打开 Android Studio 工程 |
+
+## Android
+
+构建脚本目前面向 Windows，需要 JDK 21、Android 36 / Build Tools 36.0.0，Gradle Wrapper 固定为 8.14.3，AGP 为 8.13.0。
+
+```powershell
+npm run android:init
+npm run android:doctor
+npm run android:signing  # 首次生成演示签名；已有签名时跳过
+npm run android:build
+```
+
+本机配置默认保存到 `%LOCALAPPDATA%\KiraAI-Call\android.json`，签名保存在同目录的 `signing` 子目录；这些内容均位于项目外。脚本优先使用配置中的 JDK / SDK 路径，也支持 `JAVA_HOME`、`ANDROID_HOME` 和 `ANDROID_SDK_ROOT`，并查找标准的 `%LOCALAPPDATA%\Android\Sdk`。准备工具后运行 `android:init` 即可初始化；配置格式参考 `scripts/android/config.example.json`。
+
+可通过 `KIRAAI_ANDROID_CONFIG` 指定另一个绝对配置路径，命令行脚本和 Gradle 使用相同规则。配置内的相对路径均以配置文件所在目录为基准。自行配置发布证书时填写 `signing` 各字段；配置示例中的空 `storeFile` 允许首次生成演示签名，已有签名不会被覆盖。
+
+输出：`android/app/build/outputs/apk/release/app-release.apk`。包名 `io.github.xxynet.kiraaicall`，版本 1.1.2（112），原生 minSdk 24。设备需安装支持 WebM MediaRecorder 的较新 Android System WebView。公开发布前确定长期使用的签名证书，并妥善备份；更换证书会影响已有安装的覆盖升级。
+
+项目内的 `node_modules`、`dist` 和 Android 构建目录由 Git 忽略。Playwright 运行时会生成 `test-results`，测试截图输出到 `test-results/screenshots`；测试产物不应提交，测试后可删除。本机 SDK、签名、私有配置、临时日志及开发备份不放入源码目录。
+
+当前包名对应独立的 Android 应用；从此前使用其他包名的版本切换时，会作为新应用安装，需要重新配置服务器和访问令牌，原安装中的数据不会自动迁移。
+
+## 网络与协议
+
+- POST /api/auth/login，JSON { access_token }，得到 JWT。
+- GET /api/personas/active，Authorization: Bearer JWT。
+- GET /api/personas/{id}/reference-image，同样使用 Bearer 认证；头像加载独立，不阻塞拨号。
+- GET /api/sessions，Bearer 认证，只选 kind=im、internal_id 非空且 session_type 为 dm/gm 的会话。
+- WebSocket /ws/plugin/kira-ai-plugin-phone-call/call?token=JWT。连接后发送 { type: start, session_id }，重连时发送 { type: start, call_id }。
+- bound 校验服务端通话 ID 与关联会话；ready 才允许收音和计时，ready.busy=true 时等待当前回复结束。
+- 客户端发送完整二进制 WebM，紧接着发送 { type: audio_end, mime, utterance_id }，单句不超过 8 MiB；不重传未完成的音频。
+- availability.available 控制空闲结果播报；playback_done 携带音频 id 与 ended/muted/error/stopped 状态。断线时停止播放的回执在重连后补发。
+- 服务端状态、字幕、base64 音频、fatal 错误和 cleared 消息按插件协议处理；主动挂断先发送 hangup。
+
+采用无 Cookie 的 Bearer HTTP 请求，与源码中的 CORS 配置对应。WebSocket 令牌查询参数是现有 KiraAI 的协议要求。请在部署中使用 HTTPS/WSS；局域网 HTTP/WS 可用于调试，认证和音频均为明文。为支持用户填写的局域网服务器，Android 已允许明文网络及 WebView 混合内容；没有放宽远程页面导航。
+
+连接中断最多重连 5 次，退避 1—10 秒，30 秒内尝试恢复原通话（对应插件默认宽限期；更短的服务端设置可能提前拒绝恢复）。恢复成功继续原上下文、任务与计时；原通话失效时提示重新拨号，不自动创建另一通电话。插件重载或 KiraAI 重启后不能恢复内存中的通话。尚未收到 bound 就断线时，也要求重新拨号，避免重复创建通话。
+
+摘要准备和单轮请求使用 610 秒本地上限，对应插件可配置的 600 秒最大预算并留出传输时间；服务端默认准备 55 秒、单轮 100 秒。头像和 HTTP 请求有独立超时。后台任务结果沿用 transcript/status/audio 协议，无需另加任务发送接口。字幕本地留存开关不影响插件在服务器保存语音转写与回复。
+
+## 结构
+
+- src/App.vue：通话主页、通话状态、字幕、历史和设置。
+- src/composables/useCall.js：认证、人设、通话及生命周期编排。
+- src/services/api.js：实际 KiraAI HTTP/WS 地址、认证与会话列表。
+- src/components/SessionPicker.vue：与插件一致的弹窗会话选择。
+- src/services/socket.js：WebSocket 协议、重连和清理。
+- src/services/credentials.js：服务器绑定的凭证读写及串行化；webCredentialVault.js：浏览器加密存储。
+- android/app/src/main/java/io/github/xxynet/kiraaicall/CredentialVaultPlugin.java：Android Keystore 加密凭证。
+- src/services/recorder.js：WebM 录制与自适应语音活动检测。
+- src/services/player.js：TTS 队列与播放状态。
+- src/composables/useSettings.js：设备偏好和通话记录。
+- src/locales/{zh,en}.js：完整 UI 文案。
+- android：标准 Capacitor 原生工程。

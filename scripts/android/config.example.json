@@ -1,0 +1,10 @@
+{
+  "javaHome": "",
+  "androidSdkPath": "",
+  "signing": {
+    "storeFile": "",
+    "storePassword": "",
+    "keyAlias": "kiraai-call",
+    "keyPassword": ""
+  }
+}
