@@ -125,7 +125,7 @@ export default {
     "Reconnect to the original call within 30 seconds after a network interruption.",
   saved: "Saved",
   clearTimedOut: "Clearing the conversation timed out. Please call again.",
-  version: "VERSION 1.1.2",
+  version: "VERSION 1.2.0",
   lastCall: "Last call",
   more: "View all",
   newConversation: "A new conversation is a tap away.",

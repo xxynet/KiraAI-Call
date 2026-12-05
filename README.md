@@ -79,7 +79,7 @@ npm run android:build
 
 可通过 `KIRAAI_ANDROID_CONFIG` 指定另一个绝对配置路径，命令行脚本和 Gradle 使用相同规则。配置内的相对路径均以配置文件所在目录为基准。自行配置发布证书时填写 `signing` 各字段；配置示例中的空 `storeFile` 允许首次生成演示签名，已有签名不会被覆盖。
 
-输出：`android/app/build/outputs/apk/release/app-release.apk`。包名 `io.github.xxynet.kiraaicall`，版本 1.1.2（112），原生 minSdk 24。设备需安装支持 WebM MediaRecorder 的较新 Android System WebView。公开发布前确定长期使用的签名证书，并妥善备份；更换证书会影响已有安装的覆盖升级。
+输出：`android/app/build/outputs/apk/release/app-release.apk`。包名 `io.github.xxynet.kiraaicall`，版本 1.2.0（120），原生 minSdk 24。设备需安装支持 WebM MediaRecorder 的较新 Android System WebView。公开发布前确定长期使用的签名证书，并妥善备份；更换证书会影响已有安装的覆盖升级。
 
 项目内的 `node_modules`、`dist` 和 Android 构建目录由 Git 忽略。Playwright 运行时会生成 `test-results`，测试截图输出到 `test-results/screenshots`；测试产物不应提交，测试后可删除。本机 SDK、签名、私有配置、临时日志及开发备份不放入源码目录。
 

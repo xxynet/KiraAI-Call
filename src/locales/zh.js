@@ -116,7 +116,7 @@ export default {
   sessionLost: "断线后尝试在 30 秒内恢复原通话。",
   saved: "已保存",
   clearTimedOut: "清空对话超时，请重新拨号。",
-  version: "VERSION 1.1.2",
+  version: "VERSION 1.2.0",
   lastCall: "最近通话",
   more: "查看全部",
   newConversation: "新的一段对话，随时开始。",
