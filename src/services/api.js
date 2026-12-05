@@ -52,6 +52,7 @@ export async function request(
     error.status = response.status;
     throw error;
   }
+  if (response.status === 204) return null;
   return blob ? response.blob() : response.json();
 }
 export async function authenticate(server, accessToken, signal) {
