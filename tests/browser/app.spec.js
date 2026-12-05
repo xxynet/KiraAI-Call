@@ -8,6 +8,9 @@ async function mockBackend(
     denied = false,
     delayedMicrophone = false,
     rotateSession = false,
+    ringbackStatus = 204,
+    delayedRingback = false,
+    realAudio = false,
   } = {},
 ) {
   const requests = [],
@@ -17,6 +20,8 @@ async function mockBackend(
     offline: false,
     autoReady: true,
     readyBusy: false,
+    ringbackStatus,
+    releaseRingback: null,
     sessionsError: false,
     sessions: [
       {
@@ -71,6 +76,29 @@ async function mockBackend(
       body: req.postDataJSON(),
       authorization: req.headers().authorization,
     });
+    if (url.pathname.endsWith("/ringback/audio")) {
+      if (delayedRingback)
+        await new Promise((resolve) => { controls.releaseRingback = resolve; });
+      if (controls.ringbackStatus === 200) {
+        const samples = 1600;
+        const wav = Buffer.alloc(44 + samples * 2);
+        wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4);
+        wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
+        wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+        wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
+        wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+        wav.write("data", 36); wav.writeUInt32LE(samples * 2, 40);
+        for (let i = 0; i < samples; i++)
+          wav.writeInt16LE(Math.round(1000 * Math.sin(2 * Math.PI * 440 * i / 8000)), 44 + i * 2);
+        await route.fulfill({ status: 200, headers, contentType: "audio/wav", body: wav });
+      } else if (controls.ringbackStatus === 204) {
+        await route.fulfill({ status: 204, headers });
+      } else {
+        await route.fulfill({ status: controls.ringbackStatus, headers,
+          json: { detail: "Unable to read ringback audio: /test/missing.mp3\nFile not found" } });
+      }
+      return;
+    }
     let body = url.pathname.endsWith("/sessions")
       ? { sessions: controls.sessions }
       : url.pathname.endsWith("/config")
@@ -126,7 +154,7 @@ async function mockBackend(
     },
   );
   await page.addInitScript(
-    ({ denied, delayedMicrophone }) => {
+    ({ denied, delayedMicrophone, realAudio }) => {
       window.__stoppedTracks = 0;
       window.__mediaRequests = 0;
       window.__testLevel = 0;
@@ -179,18 +207,32 @@ async function mockBackend(
         }
         return target.stream;
       };
-      window.Audio = class {
+      const OriginalAudio = window.Audio;
+      window.__clips = [];
+      window.__revokedUrls = [];
+      const revoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => { window.__revokedUrls.push(url); revoke(url); };
+      window.Audio = realAudio ? class extends OriginalAudio {
+        constructor(src) {
+          super(src);
+          window.__audio = this;
+          window.__clips.push(this);
+        }
+      } : class {
         constructor(src) {
           this.src = src;
           window.__audio = this;
+          this.paused = true;
+          window.__clips.push(this);
         }
         play() {
+          this.paused = false;
           return Promise.resolve();
         }
-        pause() {}
+        pause() { this.paused = true; }
       };
     },
-    { denied, delayedMicrophone },
+    { denied, delayedMicrophone, realAudio },
   );
   return { requests, frames, peers, controls };
 }
@@ -328,7 +370,7 @@ test("真实 WebM 采集、二进制协议、AI 回复期间暂停收音、字�
   await expect(page.locator(".call-status")).toContainText("已静音");
   await page.getByRole("button", { name: "取消静音", exact: true }).click();
   await expect(page.locator(".call-status")).toContainText("正在聆听");
-  await page.getByRole("button", { name: "回复声音", exact: true }).click();
+  await page.getByRole("button", { name: "通话声音", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "声音已关闭", exact: true }),
   ).toBeVisible();
@@ -785,7 +827,7 @@ test("空闲后台结果播放，静音、失败、挂断回执与重复音频�
     mock.peers[0].send(
       JSON.stringify({ type: "audio", id, mime: "audio/mpeg", data: "YQ==" }),
     );
-  await page.getByRole("button", { name: "回复声音", exact: true }).click();
+  await page.getByRole("button", { name: "通话声音", exact: true }).click();
   mock.peers[0].send(
     JSON.stringify({
       type: "transcript",
@@ -1201,4 +1243,230 @@ test("Android 后台断线只恢复原通话且不重复启动服务", async ({ 
   await page.getByRole("button", { name: "结束通话", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__nativeCall.stops)).toBe(1);
   await expect.poll(() => page.evaluate(() => window.__stoppedTracks)).toBe(1);
+});
+
+
+test("拨号音鉴权加载一次，真实音频循环、静音，ready 立即停止", async ({ page }) => {
+  const mock = await mockBackend(page, { ringbackStatus: 200, realAudio: true });
+  mock.controls.autoReady = false;
+  await page.goto("/");
+  await connect(page);
+  await expect.poll(() => mock.requests.filter((x) => x.path.endsWith("/ringback/audio")).length).toBe(1);
+  expect(mock.requests.find((x) => x.path.endsWith("/ringback/audio")).authorization).toBe("Bearer mock-session-jwt");
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect.poll(() => packets(mock, "start").length).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__audio?.readyState)).toBe(4);
+  expect(await page.evaluate(() => ({ loop: window.__audio.loop, paused: window.__audio.paused }))).toEqual({ loop: true, paused: false });
+  await expect(page.locator(".call-status")).toContainText("正在拨号中");
+  await expect(page.locator(".call-time")).toHaveText("00:00");
+  expect(packets(mock, "availability")).toHaveLength(0);
+  expect(packets(mock, "playback_done")).toHaveLength(0);
+  await page.getByRole("button", { name: "通话声音", exact: true }).click();
+  expect(await page.evaluate(() => window.__audio.muted)).toBe(true);
+  await page.getByRole("button", { name: "声音已关闭", exact: true }).click();
+  expect(await page.evaluate(() => window.__audio.muted)).toBe(false);
+  mock.peers[0].send(JSON.stringify({ type: "ready", busy: false }));
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  expect(await page.evaluate(() => window.__audio.currentTime)).toBe(0);
+  expect(packets(mock, "playback_done")).toHaveLength(0);
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__clips.length)).toBe(2);
+  expect(mock.requests.filter((x) => x.path.endsWith("/ringback/audio"))).toHaveLength(1);
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  expect(await page.evaluate(() => window.__clips.every((audio) => audio.paused))).toBe(true);
+});
+
+test("拨号音在重连期间恢复，失败和退出登录后停止并释放资源", async ({ page }) => {
+  const mock = await mockBackend(page, { ringbackStatus: 200 });
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  mock.controls.autoReady = false;
+  mock.peers[0].close({ code: 1012, reason: "Service restart" });
+  await expect(page.locator(".call-status")).toContainText("正在重连");
+  await expect.poll(() => page.evaluate(() => window.__audio?.paused)).toBe(false);
+  await expect.poll(() => mock.peers.length).toBe(2);
+  expect(packets(mock, "start")[1]).toEqual({ type: "start", call_id: "call-for-test" });
+  mock.peers[1].send(JSON.stringify({ type: "error", fatal: true, message: "Preparation failed" }));
+  await expect(page.locator(".in-call-shell")).toHaveCount(0);
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  await page.getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "退出并清除密钥", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__revokedUrls.length)).toBe(1);
+});
+
+for (const status of [204, 404])
+  test("插件拨号音响应 " + status + " 不阻止正常通话", async ({ page }) => {
+    const mock = await mockBackend(page, { ringbackStatus: status });
+    await page.goto("/");
+    await connect(page);
+    await expect.poll(() => mock.requests.some((x) => x.path.endsWith("/ringback/audio"))).toBe(true);
+    if (status === 404)
+      await expect(page.getByRole("alert").first()).toContainText("Unable to read ringback audio: /test/missing.mp3");
+    await page.getByRole("button", { name: "拨号", exact: true }).click();
+    await expect(page.locator(".call-status")).toContainText("正在聆听");
+    expect(await page.evaluate(() => window.__clips.length)).toBe(0);
+    await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  });
+
+for (const end of ["ready", "hangup", "pagehide"])
+  test("迟到的拨号音响应不在 " + end + " 后播放", async ({ page }) => {
+    const mock = await mockBackend(page, { ringbackStatus: 200, delayedRingback: true });
+    mock.controls.autoReady = false;
+    await page.goto("/");
+    await connect(page);
+    await expect.poll(() => typeof mock.controls.releaseRingback).toBe("function");
+    await page.getByRole("button", { name: "拨号", exact: true }).click();
+    await expect.poll(() => packets(mock, "start").length).toBe(1);
+    if (end === "ready") {
+      mock.peers[0].send(JSON.stringify({ type: "ready", busy: false }));
+      await expect(page.locator(".call-status")).toContainText("正在聆听");
+    } else if (end === "hangup") {
+      await page.getByRole("button", { name: "结束通话", exact: true }).click();
+      await expect(page.locator(".in-call-shell")).toHaveCount(0);
+    } else {
+      await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+      await expect(page.locator(".in-call-shell")).toHaveCount(0);
+    }
+    const response = end === "pagehide" ? null : page.waitForResponse((r) => r.url().endsWith("/ringback/audio"));
+    mock.controls.releaseRingback();
+    if (end !== "pagehide") await response;
+    await page.waitForTimeout(100);
+    expect(await page.evaluate(() => window.__clips.length)).toBe(0);
+    if (end === "ready") await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  });
+
+
+test("Android 后台拨号音继续播放，通知挂断后停止", async ({ page }) => {
+  const mock = await mockBackend(page, { ringbackStatus: 200 });
+  mock.controls.autoReady = false;
+  await mockAndroidCall(page);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect.poll(() => packets(mock, "start").length).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__audio?.paused)).toBe(false);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.__emitNative("App", "appStateChange", { isActive: false });
+  });
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(false);
+  expect(packets(mock, "hangup")).toHaveLength(0);
+  await page.evaluate(() => window.__emitNative("CallBackground", "hangup"));
+  await expect.poll(() => page.evaluate(() => window.__audio.paused)).toBe(true);
+  await expect.poll(() => packets(mock, "hangup").length).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__nativeCall.active)).toBe(false);
+});
+
+
+test("静默主动回复沿用字幕和播放回执，麦克风静音仍允许接收结果", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await expect.poll(() => packets(mock, "availability").at(-1)).toEqual({
+    type: "availability", available: true, listening: true,
+  });
+  expect(packets(mock, "audio_end")).toHaveLength(0);
+  const peer = mock.peers[0];
+  peer.send(JSON.stringify({ type: "status", state: "thinking" }));
+  await expect(page.locator(".call-status")).toContainText("思考中");
+  await expect.poll(() => packets(mock, "availability").at(-1)).toEqual({
+    type: "availability", available: false, listening: false,
+  });
+  for (const frame of [
+    { type: "transcript", role: "assistant", text: "还在吗？慢慢说，我在听。" },
+    { type: "status", state: "speaking" },
+    { type: "audio", id: "silence-reply", mime: "audio/mpeg", data: "YQ==" },
+    { type: "status", state: "idle" },
+  ]) peer.send(JSON.stringify(frame));
+  await expect(page.locator(".call-status")).toContainText("正在说话");
+  await page.getByRole("button", { name: "字幕", exact: true }).click();
+  await expect(page.locator(".transcript-message.assistant")).toContainText("还在吗？慢慢说，我在听。");
+  await expect(page.locator(".transcript-message.user")).toHaveCount(0);
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("button", { name: "静音", exact: true }).click();
+  expect(packets(mock, "availability").at(-1)).toMatchObject({ available: false, listening: false });
+  await page.evaluate(() => window.__audio.onended());
+  await expect.poll(() => packets(mock, "playback_done")).toContainEqual({
+    type: "playback_done", id: "silence-reply", status: "ended",
+  });
+  await expect.poll(() => packets(mock, "availability").at(-1)).toEqual({
+    type: "availability", available: true, listening: false,
+  });
+  expect(packets(mock, "audio_end")).toHaveLength(0);
+  await page.getByRole("button", { name: "取消静音", exact: true }).click();
+  await expect.poll(() => packets(mock, "availability").at(-1)).toMatchObject({ available: true, listening: true });
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  expect(packets(mock, "availability").at(-1)).toMatchObject({ available: false, listening: false });
+});
+
+test("聆听状态区分拨号、静音、讲话、思考与清除，不由声音开关控制", async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.controls.autoReady = false;
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect.poll(() => packets(mock, "start").length).toBe(1);
+  expect(packets(mock, "availability")).toHaveLength(0);
+  mock.peers[0].send(JSON.stringify({ type: "ready", busy: false }));
+  await expect.poll(() => packets(mock, "availability").at(-1)?.listening).toBe(true);
+  await page.getByRole("button", { name: "通话声音", exact: true }).click();
+  expect(packets(mock, "availability").at(-1)?.listening).toBe(true);
+  await page.getByRole("button", { name: "静音", exact: true }).click();
+  await expect.poll(() => packets(mock, "availability").at(-1)).toMatchObject({ available: true, listening: false });
+  await page.getByRole("button", { name: "取消静音", exact: true }).click();
+  await expect.poll(() => packets(mock, "availability").at(-1)?.listening).toBe(true);
+  await page.evaluate(() => window.__speak(true));
+  await expect(page.locator(".in-call-shell")).toHaveAttribute("data-status", "youSpeaking");
+  await expect.poll(() => packets(mock, "availability").at(-1)).toMatchObject({ available: false, listening: false });
+  await page.waitForTimeout(350);
+  await page.evaluate(() => window.__speak(false));
+  await expect.poll(() => packets(mock, "audio_end").length).toBe(1);
+  const count = packets(mock, "availability").length;
+  await page.getByRole("button", { name: "静音", exact: true }).click();
+  await page.getByRole("button", { name: "取消静音", exact: true }).click();
+  expect(packets(mock, "availability")).toHaveLength(count);
+  mock.peers[0].send(JSON.stringify({ type: "status", state: "idle" }));
+  await expect.poll(() => packets(mock, "availability").at(-1)?.listening).toBe(true);
+  const beforeClear = packets(mock, "availability").length;
+  await page.getByRole("button", { name: "清除对话", exact: true }).click();
+  await expect.poll(() => packets(mock, "clear").length).toBe(1);
+  expect(packets(mock, "availability")[beforeClear]).toMatchObject({ available: false, listening: false });
+  await expect.poll(() => packets(mock, "availability").at(-1)?.listening).toBe(true);
+  expect(packets(mock, "availability").every((frame) => typeof frame.listening === "boolean")).toBe(true);
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+});
+
+test("Android 后台重连保留静音状态，恢复聆听后才启用服务端静默计时", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await mockAndroidCall(page);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect.poll(() => packets(mock, "availability").at(-1)?.listening).toBe(true);
+  await page.getByRole("button", { name: "静音", exact: true }).click();
+  await expect.poll(() => packets(mock, "availability").at(-1)).toMatchObject({ available: true, listening: false });
+  await page.evaluate(() => window.__emitNative("App", "appStateChange", { isActive: false }));
+  mock.controls.autoReady = false;
+  mock.peers[0].close({ code: 1012, reason: "Service restart" });
+  await expect.poll(() => packets(mock, "start").length).toBe(2);
+  expect(packets(mock, "start")[1]).toEqual({ type: "start", call_id: "call-for-test" });
+  const beforeReady = packets(mock, "availability").length;
+  mock.peers[1].send(JSON.stringify({ type: "ready", busy: true }));
+  await expect(page.locator(".call-status")).toContainText("思考中");
+  expect(packets(mock, "availability")).toHaveLength(beforeReady);
+  mock.peers[1].send(JSON.stringify({ type: "status", state: "idle" }));
+  await expect.poll(() => packets(mock, "availability").at(-1)).toMatchObject({ available: true, listening: false });
+  await page.getByRole("button", { name: "取消静音", exact: true }).click();
+  await expect.poll(() => packets(mock, "availability").at(-1)).toMatchObject({ available: true, listening: true });
+  expect(await page.evaluate(() => window.__nativeCall.starts)).toBe(1);
+  await page.evaluate(() => window.__emitNative("CallBackground", "hangup"));
+  await expect.poll(() => packets(mock, "hangup").length).toBe(1);
+  expect(packets(mock, "availability").at(-1)).toMatchObject({ available: false, listening: false });
 });

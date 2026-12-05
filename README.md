@@ -1,6 +1,6 @@
 # KiraAI Call
 
-Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-plugin-phone-call 1.2.0 与 KiraAI 3.4.0+ 当前源码实现，连接现有服务，不修改后端插件。
+Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-plugin-phone-call 1.2.1（含 PR #8 静默主动说话）与 KiraAI 3.4.0+ 当前源码实现，连接现有服务，不修改后端插件。
 
 ## 使用
 
@@ -20,11 +20,13 @@ Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-p
 - 当前人设名称、认证头像加载；没有参考图时使用名字首字。
 - 自动检测讲话，约 0.8 秒静音后上传完整 WebM 音频片段。
 - 用户说话 → STT → LLM → TTS，回复播放时暂停采集，播放结束自动恢复聆听。
-- 通话计时、麦克风静音、回复声音开关、实时字幕。回复声音开关不切换听筒/扬声器设备。
+- 通话计时、麦克风静音、通话声音开关、实时字幕。声音开关同时控制拨号音和 AI 回复，不切换听筒/扬声器设备。
 - 会话选择、最近消息摘要准备、通话消息写回原会话；清除对话只重置本次通话轮次。
+- 拨号和重连等待时循环播放插件配置的拨号音，接通、失败或挂断时停止；支持插件关闭拨号音或指定服务端自定义音频文件。加载或播放失败会提示完整错误，不阻止通话。修改插件拨号音配置并重载插件后，在 App 中重新连接服务器以加载新音频。
 - 意外断线后携带原通话 ID 恢复上下文和待办，认证失效或原通话失效时停止恢复。
-- 通话可通过插件委托原会话主代理办事，空闲时接收语音结果；已委托任务在挂断后继续。
+- 通话可通过插件委托原会话主代理办事，空闲时接收语音结果；已委托任务在挂断后继续；未完成任务或待回答的问题由插件交回原会话，通过普通聊天回复继续汇报，不会进入下一次通话。
 - 上报用户讲话/空闲状态，以及完成、静音、失败、停止播放回执；不把静音播放记作已播放完成。
+- 静默后主动接话：上报麦克风聆听状态，由插件按人设和上下文主动说话；麦克风静音时暂停静默计时，仍可接收任务语音结果。
 - 通话记录、可选字幕留存和单条记录删除。
 - 参考通话插件 WebUI 的灰白 / 深色界面、绿色头像光晕、圆形通话控制与红色挂断。
 - 简体中文 / English，手机及桌面响应式布局。外观支持跟随系统、浅色、深色；Android 状态栏背景与界面衔接，文字和原生窗口随外观更新；启动图标使用圆角与系统裁切安全边距。
@@ -88,16 +90,20 @@ npm run android:build
 - POST /api/auth/login，JSON { access_token }，得到 JWT。
 - GET /api/personas/active，Authorization: Bearer JWT。
 - GET /api/personas/{id}/reference-image，同样使用 Bearer 认证；头像加载独立，不阻塞拨号。
+- GET /api/plugin/kira-ai-plugin-phone-call/ringback/audio，Bearer 认证，返回音频文件；204 表示插件已关闭拨号音。音频仅缓存在内存，不保存到设备或打包进 APK。
 - GET /api/sessions，Bearer 认证，只选 kind=im、internal_id 非空且 session_type 为 dm/gm 的会话。
 - WebSocket /ws/plugin/kira-ai-plugin-phone-call/call?token=JWT。连接后发送 { type: start, session_id }，重连时发送 { type: start, call_id }。
 - bound 校验服务端通话 ID 与关联会话；ready 才允许收音和计时，ready.busy=true 时等待当前回复结束。
 - 客户端发送完整二进制 WebM，紧接着发送 { type: audio_end, mime, utterance_id }，单句不超过 8 MiB；不重传未完成的音频。
-- availability.available 控制空闲结果播报；playback_done 携带音频 id 与 ended/muted/error/stopped 状态。断线时停止播放的回执在重连后补发。
+- availability.available 控制空闲结果播报；listening 仅在麦克风未静音、等待用户说话时为 true。麦克风静音且空闲时发送 available=true/listening=false；用户说话、思考、播放与清除上下文时发送两者 false。
+- playback_done 携带音频 id 与 ended/muted/error/stopped 状态。断线时停止播放的回执在重连后补发。
 - 服务端状态、字幕、base64 音频、fatal 错误和 cleared 消息按插件协议处理；主动挂断先发送 hangup。
 
 采用无 Cookie 的 Bearer HTTP 请求，与源码中的 CORS 配置对应。WebSocket 令牌查询参数是现有 KiraAI 的协议要求。请在部署中使用 HTTPS/WSS；局域网 HTTP/WS 可用于调试，认证和音频均为明文。为支持用户填写的局域网服务器，Android 已允许明文网络及 WebView 混合内容；没有放宽远程页面导航。
 
 连接中断最多重连 5 次，退避 1—10 秒，30 秒内尝试恢复原通话（对应插件默认宽限期；更短的服务端设置可能提前拒绝恢复）。恢复成功继续原上下文、任务与计时；原通话失效时提示重新拨号，不自动创建另一通电话。插件重载或 KiraAI 重启后不能恢复内存中的通话。尚未收到 bound 就断线时，也要求重新拨号，避免重复创建通话。
+
+插件 PR #8 的静默接话由服务端计时：默认连续聆听 30 秒后主动尝试一次，通过插件的 silence.enabled、silence.timeout（0.1–3600 秒）、silence.max_prompts（1–10 次）调整。拨号、思考、播放、麦克风静音及断线不计时，恢复聆听后重新计时；用户提交新语音或清除通话上下文才重置主动次数，切换静音和重连不重置。App 不建立另一套静默计时器，主动回复沿用现有字幕、音频与播放回执。
 
 摘要准备和单轮请求使用 610 秒本地上限，对应插件可配置的 600 秒最大预算并留出传输时间；服务端默认准备 55 秒、单轮 100 秒。头像和 HTTP 请求有独立超时。后台任务结果沿用 transcript/status/audio 协议，无需另加任务发送接口。字幕本地留存开关不影响插件在服务器保存语音转写与回复。
 
@@ -112,6 +118,7 @@ npm run android:build
 - android/app/src/main/java/io/github/xxynet/kiraaicall/CredentialVaultPlugin.java：Android Keystore 加密凭证。
 - src/services/recorder.js：WebM 录制与自适应语音活动检测。
 - src/services/player.js：TTS 队列与播放状态。
+- src/services/ringback.js：鉴权加载拨号音、独立循环播放和资源清理。
 - src/composables/useSettings.js：设备偏好和通话记录。
 - src/locales/{zh,en}.js：完整 UI 文案。
 - android：标准 Capacitor 原生工程。

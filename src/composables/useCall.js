@@ -10,6 +10,7 @@ import {
 import { createCallSocket } from "../services/socket";
 import { createRecorder } from "../services/recorder";
 import { createPlayer } from "../services/player";
+import { createRingback } from "../services/ringback";
 import { settings, addRecord, saveSettings, t } from "./useSettings";
 import {
   readCredentials,
@@ -65,6 +66,7 @@ let token = "",
   authController,
   avatarController,
   sessionsController,
+  ringbackController,
   sessionsGeneration = 0,
   sessionsError = "",
   resumedConnection = false;
@@ -81,6 +83,7 @@ const knownErrors = new Set([
   "unsupportedAudio",
   "microphoneEnded",
   "recordingFailed",
+  "ringbackFailed",
   "playbackFailed",
   "playbackTimeout",
   "invalidAudio",
@@ -115,6 +118,24 @@ function report(error) {
   if ([401, 403].includes(error.status) || error.code === 4003) {
     token = "";
     state.ready = false;
+  }
+}
+const ringback = createRingback({ onError: report });
+function resetRingback() {
+  ringbackController?.abort();
+  ringbackController = null;
+  ringback.dispose();
+}
+async function loadRingback(current) {
+  const controller = new AbortController();
+  ringbackController = controller;
+  try {
+    await ringback.load(server, token, controller.signal);
+  } catch (error) {
+    if (current === authGeneration && !controller.signal.aborted)
+      report(new Error("ringbackFailed", { cause: error }));
+  } finally {
+    if (ringbackController === controller) ringbackController = null;
   }
 }
 function resetAvatar() {
@@ -163,6 +184,7 @@ async function refreshContact() {
 async function connect(value, accessToken = "") {
   if (state.active) return false;
   const current = ++authGeneration;
+  resetRingback();
   authController?.abort();
   authController = new AbortController();
   state.checking = true;
@@ -207,6 +229,8 @@ async function connect(value, accessToken = "") {
     }
     state.ready = true;
     state.status = "idle";
+    ringback.mute(!state.audio);
+    void loadRingback(current);
     await refreshSessions();
     return current === authGeneration && state.ready;
   } catch (error) {
@@ -272,7 +296,10 @@ async function refreshSessions() {
 }
 function availability(available) {
   if (state.active && state.callReady && socket?.isOpen())
-    socket.sendControl("availability", { available });
+    socket.sendControl("availability", {
+      available,
+      listening: available && !state.muted,
+    });
 }
 function playbackDone(id, status) {
   if (id == null) return;
@@ -332,6 +359,7 @@ async function utterance(blob) {
 function handleMessage(data) {
   if (!state.active || !data || typeof data !== "object") return;
   if (data.type === "ready") {
+    ringback.stop();
     state.callReady = true;
     busy.value = data.busy === true;
     clearTimeout(responseTimer);
@@ -358,6 +386,7 @@ function handleMessage(data) {
   } else if (data.type === "status" && state.callReady) {
     if (["thinking", "speaking"].includes(data.state)) {
       busy.value = true;
+      availability(false);
       recorder.pause();
       state.voice = false;
       state.status = data.state;
@@ -384,6 +413,7 @@ function handleMessage(data) {
     typeof data.data === "string" &&
     typeof data.mime === "string"
   ) {
+    ringback.stop();
     if (data.id != null && receivedAudio.has(data.id)) {
       if (playbackReceipts.has(data.id))
         playbackDone(data.id, playbackReceipts.get(data.id));
@@ -427,6 +457,7 @@ async function startCall() {
   state.active = true;
   state.error = "";
   state.status = "connecting";
+  ringback.start();
   state.duration = 0;
   state.messages = [];
   state.muted = false;
@@ -519,6 +550,7 @@ async function startCall() {
           state.status =
             connection === "reconnecting" ? "reconnecting" : "connecting";
         }
+        ringback.start();
       },
     });
     socket.connect();
@@ -534,6 +566,7 @@ async function startCall() {
 async function endCall(interrupted = false) {
   if (!state.active || state.ending) return;
   state.ending = true;
+  ringback.stop();
   availability(false);
   player?.stop();
   if (socket?.isOpen()) socket.sendControl("hangup");
@@ -592,6 +625,7 @@ function toggleMute() {
 function toggleAudio() {
   state.audio = !state.audio;
   player?.mute(!state.audio);
+  ringback.mute(!state.audio);
 }
 function clearContext() {
   if (
@@ -621,6 +655,7 @@ function clearContext() {
 async function disconnect({ forget = true } = {}) {
   await endCall();
   authGeneration++;
+  resetRingback();
   authController?.abort();
   avatarController?.abort();
   sessionsController?.abort();
@@ -678,6 +713,7 @@ export async function bindLifecycle(onBack) {
     }
   };
   const onPageHide = () => {
+    resetRingback();
     void endCall(true);
   };
   document.addEventListener("visibilitychange", onVisibility);
