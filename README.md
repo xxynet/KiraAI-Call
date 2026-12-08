@@ -97,7 +97,8 @@ npm run android:build
 - 客户端发送完整二进制 WebM，紧接着发送 { type: audio_end, mime, utterance_id }，单句不超过 8 MiB；不重传未完成的音频。
 - availability.available 控制空闲结果播报；listening 仅在麦克风未静音、等待用户说话时为 true。麦克风静音且空闲时发送 available=true/listening=false；用户说话、思考、播放与清除上下文时发送两者 false。
 - playback_done 携带音频 id 与 ended/muted/error/stopped 状态。断线时停止播放的回执在重连后补发。
-- 服务端状态、字幕、base64 音频、fatal 错误和 cleared 消息按插件协议处理；主动挂断先发送 hangup。
+- 服务端状态、字幕、base64 音频、fatal 错误和 cleared 消息按插件协议处理；用户主动挂断先发送 hangup。
+- 收到服务端 ended 消息时正常结束通话，不回发 hangup，不尝试重连；停止录音、音频和 Android 前台通话服务。已接通的通话保存为正常结束，接通前结束不创建通话记录。
 
 采用无 Cookie 的 Bearer HTTP 请求，与源码中的 CORS 配置对应。WebSocket 令牌查询参数是现有 KiraAI 的协议要求。请在部署中使用 HTTPS/WSS；局域网 HTTP/WS 可用于调试，认证和音频均为明文。为支持用户填写的局域网服务器，Android 已允许明文网络及 WebView 混合内容；没有放宽远程页面导航。
 
