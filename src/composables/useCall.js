@@ -424,6 +424,8 @@ function handleMessage(data) {
     state.voice = false;
     availability(false);
     player.enqueue(data.data, data.mime, data.id);
+  } else if (data.type === "ended") {
+    void endCall(false, false);
   } else if (data.type === "error") {
     report(
       new Error(
@@ -563,13 +565,14 @@ async function startCall() {
     clearTimeout(timeout);
   }
 }
-async function endCall(interrupted = false) {
+async function endCall(interrupted = false, notifyServer = true) {
   if (!state.active || state.ending) return;
   state.ending = true;
   ringback.stop();
-  availability(false);
+  if (notifyServer) availability(false);
+  else state.callReady = false;
   player?.stop();
-  if (socket?.isOpen()) socket.sendControl("hangup");
+  if (notifyServer && socket?.isOpen()) socket.sendControl("hangup");
   state.callReady = false;
   state.active = false;
   state.captions = false;

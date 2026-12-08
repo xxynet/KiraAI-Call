@@ -1470,3 +1470,68 @@ test("Android 后台重连保留静音状态，恢复聆听后才启用服务端
   await expect.poll(() => packets(mock, "hangup").length).toBe(1);
   expect(packets(mock, "availability").at(-1)).toMatchObject({ available: false, listening: false });
 });
+
+
+for (const native of [false, true]) {
+  test(`AI hangup cleans up ${native ? "Android background" : "web"} calls without reconnecting`, async ({ page }) => {
+    const mock = await mockBackend(page);
+    if (native) await mockAndroidCall(page);
+    await page.goto("/");
+    await connect(page);
+    await page.getByRole("button", { name: "拨号", exact: true }).click();
+    await expect(page.locator(".call-status")).toContainText("正在聆听");
+    const peer = mock.peers[0];
+    peer.send(JSON.stringify({ type: "audio", id: "last-reply", data: "YQ==", mime: "audio/mpeg" }));
+    peer.send(JSON.stringify({ type: "audio", id: "queued-reply", data: "YQ==", mime: "audio/mpeg" }));
+    await expect(page.locator(".call-status")).toContainText("正在说话");
+    if (native) {
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        window.__emitNative("App", "appStateChange", { isActive: false });
+      });
+    }
+    const frameCount = mock.frames.length;
+    peer.send(JSON.stringify({ type: "ended" }));
+    peer.send(JSON.stringify({ type: "ended" }));
+    peer.close({ code: 1000 });
+    await expect(page.locator(".in-call-shell")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => window.__stoppedTracks)).toBe(1);
+    expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+    expect(await page.evaluate(() => window.__clips.length)).toBe(1);
+    if (native) {
+      await expect.poll(() => page.evaluate(() => window.__nativeCall.stops)).toBe(1);
+      expect(await page.evaluate(() => window.__nativeCall.active)).toBe(false);
+    }
+    await page.waitForTimeout(1200);
+    expect(mock.peers).toHaveLength(1);
+    expect(mock.frames).toHaveLength(frameCount);
+    expect(packets(mock, "hangup")).toHaveLength(0);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page.getByRole("button", { name: "最近", exact: true }).click();
+    await expect(page.locator(".history-row")).toHaveCount(1);
+    await expect(page.locator(".history-row")).not.toContainText("已中断");
+    await page.locator(".history-row").click();
+    await expect(page.getByRole("dialog")).not.toContainText("已中断");
+  });
+}
+
+test("AI hangup before ready stops ringback and creates no connected-call record", async ({ page }) => {
+  const mock = await mockBackend(page, { ringbackStatus: 200 });
+  mock.controls.autoReady = false;
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect.poll(() => mock.peers.length).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__audio?.paused)).toBe(false);
+  mock.peers[0].send(JSON.stringify({ type: "ended" }));
+  mock.peers[0].close({ code: 1000 });
+  await expect(page.locator(".in-call-shell")).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.__stoppedTracks)).toBe(1);
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  await page.waitForTimeout(1200);
+  expect(mock.peers).toHaveLength(1);
+  expect(packets(mock, "hangup")).toHaveLength(0);
+  await page.getByRole("button", { name: "最近", exact: true }).click();
+  await expect(page.locator(".history-row")).toHaveCount(0);
+});
