@@ -1,0 +1,128 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          registry-url: https://registry.npmjs.org/
+      - name: Validate release version
+        shell: pwsh
+        run: node scripts/release/check-version.cjs "$env:RELEASE_TAG"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        shell: pwsh
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Install dependencies
+        run: npm ci --registry=https://registry.npmjs.org/
+      - name: Run unit tests
+        run: npm test
+      - name: Install Edge for browser tests
+        run: npx playwright install msedge
+      - name: Run browser regression tests
+        run: npm run test:e2e
+      - name: Prepare Android signing
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          foreach ($name in @('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD')) {
+            if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Missing secret: $name" }
+          }
+          $signingDir = Join-Path $env:RUNNER_TEMP 'kiraai-call-signing'
+          New-Item -ItemType Directory -Path $signingDir -Force | Out-Null
+          $keyPath = Join-Path $signingDir 'release.jks'
+          [IO.File]::WriteAllBytes($keyPath, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64))
+          $configPath = Join-Path $signingDir 'android.json'
+          $config = @{
+            javaHome = $env:JAVA_HOME
+            androidSdkPath = $env:ANDROID_HOME
+            signing = @{
+              storeFile = $keyPath
+              storePassword = $env:ANDROID_KEYSTORE_PASSWORD
+              keyAlias = $env:ANDROID_KEY_ALIAS
+              keyPassword = $env:ANDROID_KEY_PASSWORD
+            }
+          }
+          $config | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $configPath -Encoding utf8NoBOM
+          "KIRAAI_ANDROID_CONFIG=$configPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build and verify signed APK
+        run: npm run android:build
+      - name: Check APK metadata and prepare release assets
+        shell: pwsh
+        run: |
+          $apk = 'android/app/build/outputs/apk/release/app-release.apk'
+          $aapt = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/aapt.exe'
+          $metadata = & $aapt dump badging $apk
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect APK metadata' }
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $gradle = Get-Content android/app/build.gradle -Raw
+          $code = [regex]::Match($gradle, 'versionCode\s+(\d+)').Groups[1].Value
+          $expected = "package: name='io.github.xxynet.kiraaicall' versionCode='$code' versionName='$version'"
+          if (-not ($metadata | Where-Object { $_.StartsWith($expected) })) { throw 'APK package or version mismatch' }
+          New-Item -ItemType Directory -Path release-assets -Force | Out-Null
+          $name = "KiraAI-Call-$env:RELEASE_TAG.apk"
+          $target = Join-Path release-assets $name
+          Copy-Item -LiteralPath $apk -Destination $target
+          $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -LiteralPath release-assets/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove signing material
+        if: always()
+        shell: pwsh
+        run: |
+          $signingDir = Join-Path $env:RUNNER_TEMP 'kiraai-call-signing'
+          Remove-Item -LiteralPath (Join-Path $signingDir 'release.jks'), (Join-Path $signingDir 'android.json') -Force -ErrorAction SilentlyContinue
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-release
+          path: release-assets
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" release-assets/* \
+            --verify-tag --generate-notes --title "KiraAI Call $RELEASE_TAG"
