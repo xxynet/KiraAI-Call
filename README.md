@@ -152,4 +152,6 @@ git tag v1.2.1
 git push origin v1.2.1
 ```
 
+首次构建失败时，可在 Actions 的 Release Android APK 页面选择 Run workflow，使用 `main` 上的最新工作流，并填写已存在的 tag（例如 `v1.2.1`）重试。手动运行仍检出该 tag 的源码并校验版本，无需移动或重建 tag；已成功发布的版本不应重复发布。
+
 仅推送分支或合并 PR 不会发版。发布流程只接受 `vX.Y.Z` 稳定版本；测试和 Android 真机验证分别进行，自动构建不能代替实体设备通话验证。
