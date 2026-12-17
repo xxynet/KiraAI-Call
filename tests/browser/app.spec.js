@@ -1157,7 +1157,11 @@ test("Android 切后台和返回键保留原通话，可继续上传和播放并
   await page.waitForTimeout(450);
   await page.evaluate(() => window.__speak(false));
   await expect.poll(() => packets(mock, "audio_end").length).toBe(1);
-  mock.peers[0].send(JSON.stringify({ type: "audio", id: "background-reply", data: "YQ==", mime: "audio/mpeg" }));
+  mock.peers[0].send(JSON.stringify({ type: "clip", format: "aac" }));
+  mock.peers[0].send(Buffer.alloc(32));
+  mock.peers[0].send(JSON.stringify({ type: "clip_end" }));
+  mock.peers[0].send(JSON.stringify({ type: "reply_end", id: "background-reply" }));
+  await expect.poll(() => page.evaluate(() => window.__clips.length)).toBe(1);
   await expect(page.locator(".call-status")).toContainText("正在说话");
   await page.evaluate(() => window.__audio.onended());
   await expect.poll(() => packets(mock, "playback_done")).toContainEqual({
@@ -1534,4 +1538,119 @@ test("AI hangup before ready stops ringback and creates no connected-call record
   expect(packets(mock, "hangup")).toHaveLength(0);
   await page.getByRole("button", { name: "最近", exact: true }).click();
   await expect(page.locator(".history-row")).toHaveCount(0);
+});
+
+async function startStreamingCall(page, options) {
+  const mock = await mockBackend(page, options);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  const send = (type, fields) => mock.peers.at(-1).send(JSON.stringify({ type, ...fields }));
+  send("status", { state: "thinking" });
+  return { mock, send };
+}
+
+test("streamed drafts, discard, queued sentences and one muted reply receipt", async ({ page }) => {
+  const { mock, send } = await startStreamingCall(page);
+  await page.getByRole("button", { name: "字幕", exact: true }).click();
+  const transcript = page.locator(".transcript");
+  send("caption", { delta: "临时" });
+  send("caption", { delta: "消息" });
+  send("clip", { format: "aac" });
+  mock.peers[0].send(Buffer.alloc(20));
+  send("clip_end");
+  await expect(transcript).toContainText("临时消息");
+  await expect.poll(() => page.evaluate(() => window.__clips.length)).toBe(1);
+  send("discard");
+  await expect(transcript).not.toContainText("临时消息");
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  send("caption", { delta: "新草稿" });
+  await expect(transcript).toContainText("新草稿");
+  send("transcript", { role: "assistant", text: "最终回复" });
+  await expect(transcript).not.toContainText("新草稿");
+  await expect(transcript).toContainText("最终回复");
+  await page.getByRole("button", { name: "关闭", exact: true }).click();
+  for (let i = 0; i < 2; i++) {
+    send("clip", { format: "aac" });
+    mock.peers[0].send(Buffer.alloc(20));
+    send("clip_end");
+  }
+  send("reply_end", { id: 47 });
+  send("status", { state: "idle" });
+  await expect.poll(() => page.evaluate(() => window.__clips.length)).toBe(2);
+  await page.evaluate(() => window.__audio.onended());
+  expect(await page.evaluate(() => window.__clips.length)).toBe(3);
+  expect(packets(mock, "playback_done")).toEqual([]);
+  await expect(page.locator(".call-status")).toContainText("正在说话");
+  await page.getByRole("button", { name: "通话声音", exact: true }).click();
+  await page.evaluate(() => window.__audio.onended());
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await expect.poll(() => packets(mock, "playback_done")).toEqual([
+    { type: "playback_done", id: 47, status: "muted" },
+  ]);
+});
+
+test("resume inside a split WAV header and play raw PCM using real Web Audio", async ({ page }) => {
+  const { mock, send } = await startStreamingCall(page, { realAudio: true });
+  const wav = Buffer.alloc(44 + 4800);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(24000, 24); wav.writeUInt32LE(48000, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write("data", 36); wav.writeUInt32LE(4800, 40);
+  send("clip", { format: "wav" });
+  mock.peers[0].send(wav.subarray(0, 17));
+  await expect(page.locator(".call-status")).toContainText("正在说话");
+  mock.controls.readyBusy = true;
+  mock.peers[0].close({ code: 1012 });
+  await expect.poll(() => mock.peers.length).toBe(2);
+  await expect(page.locator(".call-status")).toContainText("正在说话");
+  mock.peers[1].send(wav.subarray(17, 2445));
+  mock.peers[1].send(wav.subarray(2445));
+  send("clip_end");
+  send("clip", { format: "pcm" });
+  mock.peers[1].send(wav.subarray(44));
+  send("clip_end");
+  send("reply_end", { id: "resume" });
+  send("status", { state: "idle" });
+  await expect.poll(() => packets(mock, "playback_done")).toEqual([
+    { type: "playback_done", id: "resume", status: "ended" },
+  ]);
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+});
+
+test("real MP3 decoder plays split frames and waits for reply_end", async ({ page }) => {
+  const { mock, send } = await startStreamingCall(page, { realAudio: true });
+  // MPEG-1 Layer III, 128 kbps, 44.1 kHz, silent frames.
+  const frame = Buffer.alloc(417);
+  frame.set([0xff, 0xfb, 0x90, 0x00]);
+  const bytes = Buffer.concat(Array(12).fill(frame));
+  send("clip", { format: "mp3" });
+  for (let i = 0; i < bytes.length; i += 271)
+    mock.peers[0].send(bytes.subarray(i, i + 271));
+  send("clip_end");
+  await expect.poll(() => page.evaluate(() => window.__revokedUrls.length)).toBe(1);
+  expect(packets(mock, "playback_done")).toEqual([]);
+  send("reply_end", { id: "mp3" });
+  send("status", { state: "idle" });
+  await expect.poll(() => packets(mock, "playback_done")).toEqual([
+    { type: "playback_done", id: "mp3", status: "ended" },
+  ]);
+});
+
+test("idle after interrupted reply drops unfinished audio and restores listening", async ({ page }) => {
+  const { mock, send } = await startStreamingCall(page);
+  send("caption", { delta: "unfinished" });
+  send("clip", { format: "aac" });
+  mock.peers[0].send(Buffer.alloc(32));
+  send("clip_end");
+  await expect.poll(() => page.evaluate(() => window.__clips.length)).toBe(1);
+  send("status", { state: "idle" });
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  expect(packets(mock, "playback_done")).toEqual([]);
+  await page.getByRole("button", { name: "字幕", exact: true }).click();
+  await expect(page.locator(".transcript")).not.toContainText("unfinished");
 });

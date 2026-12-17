@@ -98,7 +98,7 @@ export default {
   backgroundHint:
     "Android 通话可在后台和锁屏时继续；通知栏可返回或结束通话。浏览器切后台会结束通话。",
   setupSteps:
-    "需要 KiraAI 3.4.0 以上与 AI 通话插件 1.2.0，配置 STT、LLM、TTS 后选择已有 IM 会话。",
+    "需要 KiraAI 3.5.0 以上与 AI 通话插件 1.2.3，配置 STT、LLM、TTS 后选择已有 IM 会话。",
   notPhone: "这是与 AI 的网络语音通话，不拨打真实电话号码。",
   clearError: "关闭提示",
   back: "返回",
@@ -151,7 +151,7 @@ export default {
   sessionHintCall: "通话会继续此会话，语音消息将写入原会话。",
   noSessions: "暂无可用会话，请先在 KiraAI 创建 IM 会话，再刷新。",
   invalidSessionsResponse:
-    "服务器未返回有效的会话列表。请使用 KiraAI 3.4.0 以上与通话插件 1.2.0。",
+    "服务器未返回有效的会话列表。请使用 KiraAI 3.5.0 以上与通话插件 1.2.3。",
   sessionRequired: "请先选择一个已有 IM 会话。",
   callResumeUnavailable: "无法恢复原通话，请重新拨号。",
   audioTooLarge: "本句录音超过插件的 8 MiB 限制，请缩短讲话后重试。",

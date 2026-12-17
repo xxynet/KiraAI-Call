@@ -31,6 +31,7 @@ export function createCallSocket({
     if (stopped) return;
     const current = ++generation;
     const ws = new WebSocket(buildWsUrl(server, token));
+    ws.binaryType = "arraybuffer";
     socket = ws;
     onState(retries ? "reconnecting" : "connecting");
     connectTimer = setTimeout(() => {
@@ -51,8 +52,12 @@ export function createCallSocket({
       );
     };
     ws.onmessage = (event) => {
-      if (stopped || current !== generation || typeof event.data !== "string")
+      if (stopped || current !== generation) return;
+      if (event.data instanceof ArrayBuffer) {
+        onMessage({ type: "chunk", bytes: new Uint8Array(event.data) });
         return;
+      }
+      if (typeof event.data !== "string") return;
       let data;
       try {
         data = JSON.parse(event.data);

@@ -1,6 +1,6 @@
 # KiraAI Call
 
-Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-plugin-phone-call 1.2.1（含 PR #8 静默主动说话）与 KiraAI 3.4.0+ 当前源码实现，连接现有服务，不修改后端插件。
+Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-plugin-phone-call 1.2.3 与 KiraAI 3.5.0+ 当前源码实现，连接现有服务，不修改后端插件。
 
 ## 使用
 
@@ -19,6 +19,8 @@ Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-p
 
 - 当前人设名称、认证头像加载；没有参考图时使用名字首字。
 - 自动检测讲话，约 0.8 秒静音后上传完整 WebM 音频片段。
+- 字幕随模型输出更新，最终文本替换草稿。插件撤销中间回复时丢弃草稿并停止相应播放。
+- 按句顺序播放流式语音。16 位 PCM WAV 和 24 kHz 单声道裸 PCM 使用 Web Audio，MP3 在 WebView 支持时使用 MediaSource，其他编码按句缓冲并由设备解码。每条回复在所有分句播放结束后统一回执。重连保留当前流，也可接收旧插件的整段音频。
 - 用户说话 → STT → LLM → TTS，回复播放时暂停采集，播放结束自动恢复聆听。
 - 通话计时、麦克风静音、通话声音开关、实时字幕。声音开关同时控制拨号音和 AI 回复，不切换听筒/扬声器设备。
 - 会话选择、最近消息摘要准备、通话消息写回原会话；清除对话只重置本次通话轮次。
@@ -96,8 +98,10 @@ npm run android:build
 - bound 校验服务端通话 ID 与关联会话；ready 才允许收音和计时，ready.busy=true 时等待当前回复结束。
 - 客户端发送完整二进制 WebM，紧接着发送 { type: audio_end, mime, utterance_id }，单句不超过 8 MiB；不重传未完成的音频。
 - availability.available 控制空闲结果播报；listening 仅在麦克风未静音、等待用户说话时为 true。麦克风静音且空闲时发送 available=true/listening=false；用户说话、思考、播放与清除上下文时发送两者 false。
-- playback_done 携带音频 id 与 ended/muted/error/stopped 状态。断线时停止播放的回执在重连后补发。
-- 服务端状态、字幕、base64 音频、fatal 错误和 cleared 消息按插件协议处理；用户主动挂断先发送 hangup。
+- `caption.delta` 追加到当前字幕草稿，`transcript` 确认最终文本，`discard` 撤销未确认的字幕和语音。
+- 每句从 `clip` 开始，接收二进制音频帧，到 `clip_end` 结束。收到 `reply_end` 并播完队列后，用该回复的 id 发送 `playback_done`，状态为 ended、muted、error 或 stopped。
+- 断线保留当前流的解码状态和播放队列，恢复原通话后补发回执。旧版 `audio` 消息使用整段播放，断线时停止并在恢复后补发 stopped。
+- 用户主动挂断时发送 hangup，服务端返回 fatal 错误时停止通话。
 - 收到服务端 ended 消息时正常结束通话，不回发 hangup，不尝试重连；停止录音、音频和 Android 前台通话服务。已接通的通话保存为正常结束，接通前结束不创建通话记录。
 
 采用无 Cookie 的 Bearer HTTP 请求，与源码中的 CORS 配置对应。WebSocket 令牌查询参数是现有 KiraAI 的协议要求。请在部署中使用 HTTPS/WSS；局域网 HTTP/WS 可用于调试，认证和音频均为明文。为支持用户填写的局域网服务器，Android 已允许明文网络及 WebView 混合内容；没有放宽远程页面导航。
