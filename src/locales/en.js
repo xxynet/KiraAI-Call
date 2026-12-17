@@ -52,6 +52,7 @@ export default {
   microphoneEnded: "Microphone access ended. The call has ended.",
   recordingFailed: "Recording failed. Check your microphone and retry.",
   ringbackFailed: "Dialing audio could not be loaded or played. You can still make calls.",
+  replyTooLarge: "Reply audio exceeded the buffer limit and was skipped. Check the captions.",
   playbackFailed: "Reply audio could not play. Check the captions.",
   playbackTimeout: "Audio playback timed out. Check the captions.",
   invalidAudio: "The server returned an unsupported audio format.",
@@ -105,7 +106,7 @@ export default {
   backgroundHint:
     "Android calls continue in the background and with the screen locked. Return or hang up from the notification. Browser calls end in the background.",
   setupSteps:
-    "Requires KiraAI 3.4.0+ and Phone Call 1.2.0. Configure STT, LLM and TTS, then select an existing IM session.",
+    "Requires KiraAI 3.5.0+ and Phone Call 1.2.3. Configure STT, LLM and TTS, then select an existing IM session.",
   notPhone: "Voice calls with your AI over the internet. No telephone numbers.",
   clearError: "Dismiss message",
   back: "Back",
@@ -165,7 +166,7 @@ export default {
   noSessions:
     "No available sessions. Create an IM session in KiraAI, then refresh.",
   invalidSessionsResponse:
-    "The server returned an invalid session list. Use KiraAI 3.4.0+ and Phone Call 1.2.0.",
+    "The server returned an invalid session list. Use KiraAI 3.5.0+ and Phone Call 1.2.3.",
   sessionRequired: "Choose an existing IM session first.",
   callResumeUnavailable:
     "The original call cannot be resumed. Please dial again.",

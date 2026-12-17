@@ -122,7 +122,12 @@ function keydown(event) {
   if (event.key === "Escape") closeTop();
 }
 watch(
-  () => state.messages.length,
+  () => {
+    // Reconnection notices can follow a draft that is still streaming.
+    let i = state.messages.length - 1;
+    while (i >= 0 && state.messages[i].role === "system") i--;
+    return [state.messages.length, state.messages[i]?.text];
+  },
   async () => {
     await nextTick();
     if (transcript.value)

@@ -62,6 +62,7 @@ let token = "",
   connectedAt = null,
   durationTimer,
   responseTimer,
+  replayTimer,
   clearTimer,
   authController,
   avatarController,
@@ -70,6 +71,7 @@ let token = "",
   sessionsGeneration = 0,
   sessionsError = "",
   resumedConnection = false;
+let draft = null;
 const playbackReceipts = new Map();
 const receivedAudio = new Set();
 const knownErrors = new Set([
@@ -85,6 +87,7 @@ const knownErrors = new Set([
   "recordingFailed",
   "ringbackFailed",
   "playbackFailed",
+  "replyTooLarge",
   "playbackTimeout",
   "invalidAudio",
   "microphoneTimeout",
@@ -356,8 +359,44 @@ async function utterance(blob) {
     }
   }
 }
+function removeDraft() {
+  if (!draft) return;
+  const index = state.messages.indexOf(draft);
+  if (index >= 0) state.messages.splice(index, 1);
+  draft = null;
+}
+
+function appendMessage(role, text) {
+  state.messages.push({ id: crypto.randomUUID(), role, text });
+  if (state.messages.length > 300) state.messages.shift();
+  return state.messages.at(-1);
+}
+
+function cancelReplayTimer() {
+  clearTimeout(replayTimer);
+  replayTimer = null;
+}
+
+// Phone Call sends ready before flushing the outbox. Allow queued frames to
+// finish a retained reply, but never wait indefinitely for a lost reply_end.
+function waitForReplay() {
+  cancelReplayTimer();
+  replayTimer = setTimeout(() => {
+    replayTimer = null;
+    removeDraft();
+    player.discard();
+    listen();
+  }, 3000);
+}
+
 function handleMessage(data) {
   if (!state.active || !data || typeof data !== "object") return;
+  if (replayTimer != null) {
+    if (["caption", "chunk", "clip", "clip_end", "transcript"].includes(data.type))
+      waitForReplay();
+    else if (["status", "reply_end", "discard", "cleared"].includes(data.type))
+      cancelReplayTimer();
+  }
   if (data.type === "ready") {
     ringback.stop();
     state.callReady = true;
@@ -372,17 +411,15 @@ function handleMessage(data) {
     for (const [id, status] of playbackReceipts)
       socket.sendControl("playback_done", { id, status });
     if (resumedConnection) {
-      state.messages.push({
-        id: crypto.randomUUID(),
-        role: "system",
-        text: t("reconnected"),
-      });
+      if (!busy.value && (player.hasPendingReply() || draft)) waitForReplay();
+      appendMessage("system", t("reconnected"));
       resumedConnection = false;
     }
     if (busy.value) {
-      state.status = "thinking";
+      state.status = player.isPlaying() ? "speaking" : "thinking";
       pendingTimeout();
-    } else listen();
+    } else if (player.isPlaying()) state.status = "speaking";
+    else listen();
   } else if (data.type === "status" && state.callReady) {
     if (["thinking", "speaking"].includes(data.state)) {
       busy.value = true;
@@ -393,21 +430,39 @@ function handleMessage(data) {
       pendingTimeout();
     }
     if (data.state === "idle") {
+      // An interrupted stream can lose its final boundary before idle.
+      removeDraft();
+      player.discard();
       busy.value = false;
       clearTimeout(responseTimer);
       listen();
     }
+  } else if (data.type === "caption" && typeof data.delta === "string") {
+    draft ??= appendMessage("assistant", "");
+    draft.text += data.delta;
+  } else if (data.type === "discard") {
+    removeDraft();
+    player.discard();
+    if (busy.value && !player.isPlaying()) state.status = "thinking";
+    else listen();
+  } else if (data.type === "clip") {
+    player.begin(data.format);
+  } else if (data.type === "chunk") {
+    player.write(data.bytes);
+  } else if (data.type === "clip_end") {
+    player.endClip();
+  } else if (data.type === "reply_end") {
+    if (playbackReceipts.has(data.id)) player.discard();
+    else player.endReply(data.id);
   } else if (
     data.type === "transcript" &&
     ["user", "assistant"].includes(data.role) &&
     typeof data.text === "string"
   ) {
-    state.messages.push({
-      id: crypto.randomUUID(),
-      role: data.role,
-      text: data.text,
-    });
-    if (state.messages.length > 300) state.messages.shift();
+    if (draft && data.role === "assistant") {
+      draft.text = data.text;
+      draft = null;
+    } else appendMessage(data.role, data.text);
   } else if (
     data.type === "audio" &&
     typeof data.data === "string" &&
@@ -437,6 +492,7 @@ function handleMessage(data) {
     clearTimeout(clearTimer);
     state.clearing = false;
     busy.value = false;
+    draft = null;
     state.messages = [];
     listen();
   }
@@ -485,6 +541,10 @@ async function startCall() {
   player = createPlayer({
     onState: (playing) => {
       if (!state.active) return;
+      if (!state.callReady) {
+        if (!playing && !state.ending) ringback.start();
+        return;
+      }
       if (playing) {
         state.voice = false;
         recorder.pause();
@@ -533,6 +593,7 @@ async function startCall() {
       },
       onState: (connection, resumed) => {
         if (current !== generation || !state.active) return;
+        cancelReplayTimer();
         if (connection === "connected") {
           resumedConnection = resumed;
           state.callReady = false;
@@ -546,13 +607,13 @@ async function startCall() {
           clearTimeout(clearTimer);
           state.voice = false;
           recorder.pause();
-          player.stop();
+          player.disconnect();
           busy.value = false;
           clearTimeout(responseTimer);
           state.status =
             connection === "reconnecting" ? "reconnecting" : "connecting";
         }
-        ringback.start();
+        if (!player.isPlaying()) ringback.start();
       },
     });
     socket.connect();
@@ -568,6 +629,8 @@ async function startCall() {
 async function endCall(interrupted = false, notifyServer = true) {
   if (!state.active || state.ending) return;
   state.ending = true;
+  cancelReplayTimer();
+  removeDraft();
   ringback.stop();
   if (notifyServer) availability(false);
   else state.callReady = false;
@@ -586,7 +649,6 @@ async function endCall(interrupted = false, notifyServer = true) {
   clearTimeout(clearTimer);
   socket?.disconnect();
   socket = null;
-  player?.stop();
   player = null;
   if (connectedAt)
     state.duration = Math.floor((Date.now() - connectedAt) / 1000);
