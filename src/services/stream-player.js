@@ -23,10 +23,9 @@ function inspect(bytes, format, ended) {
     for (let i = 12; i + 8 <= bytes.length;) {
       const size = view.getUint32(i + 4, true);
       if (tag(bytes, i) === "data") {
-        if (!info) return { mime: "audio/wav" };
         // Streaming encoders may leave the length unset until the stream closes.
         const length = size === 0 || size === 0xffffffff ? Infinity : size;
-        return { ...info, offset: i + 8, length };
+        return { mime: "audio/wav", ...info, offset: i + 8, length };
       }
       if (tag(bytes, i) === "fmt " && size >= 16 && i + 24 <= bytes.length) {
         const channels = view.getUint16(i + 10, true);
@@ -66,6 +65,8 @@ function inspect(bytes, format, ended) {
 export class StreamClip {
   constructor(format) {
     this.format = format;
+    this.bytes = 0;
+    this.frames = 0;
     this.parts = [];
     this.closed = false;
     this.ended = false;
@@ -79,9 +80,23 @@ export class StreamClip {
   }
 
   mute(value) {
+    this.recordMute();
     this.muted = value;
     if (this.audio) this.audio.muted = value;
     if (this.gain) this.gain.gain.value = value ? 0 : 1;
+  }
+
+  // Measure progress during a muted interval, excluding buffering and stalls.
+  recordMute() {
+    if (this.audio) {
+      const time = this.audio.currentTime;
+      if (this.muted && time > this.lastTime) this.wasMuted = true;
+      this.lastTime = time;
+    } else if (this.ctx) {
+      const time = Math.min(this.ctx.currentTime, this.nextTime);
+      if (this.muted && time > this.lastTime) this.wasMuted = true;
+      this.lastTime = time;
+    }
   }
 
   write(bytes) {
@@ -98,6 +113,7 @@ export class StreamClip {
 
   finish(error) {
     if (this.closed) return;
+    this.recordMute();
     this.stop();
     this.done(error);
   }
@@ -172,6 +188,11 @@ export class StreamClip {
         if (this.parts.length) this.buffer.appendBuffer(this.parts.shift());
         else if (this.ended) this.media.endOfStream();
       } else if (this.ended && !this.audio) {
+        if (
+          Number.isFinite(this.info.length) &&
+          this.bytes < this.info.offset + this.info.length
+        )
+          throw new Error("Truncated WAV data");
         this.play(new Blob(this.parts, { type: this.info.mime }));
         this.parts = [];
       }
@@ -183,6 +204,7 @@ export class StreamClip {
   play(source) {
     if (typeof source !== "string") this.url = URL.createObjectURL(source);
     this.audio = new Audio(this.url || source);
+    this.lastTime = this.audio.currentTime;
     this.audio.muted = this.muted;
     this.audio.onended = () => this.finish();
     this.audio.onerror = (err) =>
@@ -200,6 +222,8 @@ export class StreamClip {
     const { channels, rate } = this.info;
     const bytes = join(this.parts);
     const frames = Math.floor(bytes.length / (2 * channels));
+    if (this.ended && Number.isFinite(this.remaining) && this.remaining > 0)
+      throw new Error("Truncated WAV data");
     if (this.ended && bytes.length % (2 * channels))
       throw new Error("Incomplete PCM frame");
     if (frames && (this.ended || frames >= rate / 25)) {
@@ -221,6 +245,10 @@ export class StreamClip {
         if (this.ended) this.finish();
       };
       const at = Math.max(this.ctx.currentTime, this.nextTime);
+      if (at > this.nextTime || !this.nextTime) {
+        this.recordMute();
+        this.lastTime = at;
+      }
       node.start(at);
       this.nextTime = at + frames / rate;
     } else if (this.ended && !this.last) {

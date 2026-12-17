@@ -62,6 +62,7 @@ let token = "",
   connectedAt = null,
   durationTimer,
   responseTimer,
+  replayTimer,
   clearTimer,
   authController,
   avatarController,
@@ -86,6 +87,7 @@ const knownErrors = new Set([
   "recordingFailed",
   "ringbackFailed",
   "playbackFailed",
+  "replyTooLarge",
   "playbackTimeout",
   "invalidAudio",
   "microphoneTimeout",
@@ -370,8 +372,31 @@ function appendMessage(role, text) {
   return state.messages.at(-1);
 }
 
+function cancelReplayTimer() {
+  clearTimeout(replayTimer);
+  replayTimer = null;
+}
+
+// Phone Call sends ready before flushing the outbox. Allow queued frames to
+// finish a retained reply, but never wait indefinitely for a lost reply_end.
+function waitForReplay() {
+  cancelReplayTimer();
+  replayTimer = setTimeout(() => {
+    replayTimer = null;
+    removeDraft();
+    player.discard();
+    listen();
+  }, 3000);
+}
+
 function handleMessage(data) {
   if (!state.active || !data || typeof data !== "object") return;
+  if (replayTimer != null) {
+    if (["caption", "chunk", "clip", "clip_end", "transcript"].includes(data.type))
+      waitForReplay();
+    else if (["status", "reply_end", "discard", "cleared"].includes(data.type))
+      cancelReplayTimer();
+  }
   if (data.type === "ready") {
     ringback.stop();
     state.callReady = true;
@@ -386,6 +411,7 @@ function handleMessage(data) {
     for (const [id, status] of playbackReceipts)
       socket.sendControl("playback_done", { id, status });
     if (resumedConnection) {
+      if (!busy.value && (player.hasPendingReply() || draft)) waitForReplay();
       appendMessage("system", t("reconnected"));
       resumedConnection = false;
     }
@@ -514,7 +540,11 @@ async function startCall() {
   });
   player = createPlayer({
     onState: (playing) => {
-      if (!state.active || !state.callReady) return;
+      if (!state.active) return;
+      if (!state.callReady) {
+        if (!playing && !state.ending) ringback.start();
+        return;
+      }
       if (playing) {
         state.voice = false;
         recorder.pause();
@@ -563,6 +593,7 @@ async function startCall() {
       },
       onState: (connection, resumed) => {
         if (current !== generation || !state.active) return;
+        cancelReplayTimer();
         if (connection === "connected") {
           resumedConnection = resumed;
           state.callReady = false;
@@ -582,7 +613,7 @@ async function startCall() {
           state.status =
             connection === "reconnecting" ? "reconnecting" : "connecting";
         }
-        ringback.start();
+        if (!player.isPlaying()) ringback.start();
       },
     });
     socket.connect();
@@ -598,6 +629,7 @@ async function startCall() {
 async function endCall(interrupted = false, notifyServer = true) {
   if (!state.active || state.ending) return;
   state.ending = true;
+  cancelReplayTimer();
   removeDraft();
   ringback.stop();
   if (notifyServer) availability(false);

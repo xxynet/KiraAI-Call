@@ -52,6 +52,7 @@ export default {
   microphoneEnded: "Microphone access ended. The call has ended.",
   recordingFailed: "Recording failed. Check your microphone and retry.",
   ringbackFailed: "Dialing audio could not be loaded or played. You can still make calls.",
+  replyTooLarge: "Reply audio exceeded the buffer limit and was skipped. Check the captions.",
   playbackFailed: "Reply audio could not play. Check the captions.",
   playbackTimeout: "Audio playback timed out. Check the captions.",
   invalidAudio: "The server returned an unsupported audio format.",

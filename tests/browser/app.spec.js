@@ -221,6 +221,7 @@ async function mockBackend(
       } : class {
         constructor(src) {
           this.src = src;
+          this.currentTime = 0;
           window.__audio = this;
           this.paused = true;
           window.__clips.push(this);
@@ -1584,7 +1585,10 @@ test("streamed drafts, discard, queued sentences and one muted reply receipt", a
   expect(packets(mock, "playback_done")).toEqual([]);
   await expect(page.locator(".call-status")).toContainText("正在说话");
   await page.getByRole("button", { name: "通话声音", exact: true }).click();
-  await page.evaluate(() => window.__audio.onended());
+  await page.evaluate(() => {
+    window.__audio.currentTime = 1;
+    window.__audio.onended();
+  });
   await expect(page.locator(".call-status")).toContainText("正在聆听");
   await expect.poll(() => packets(mock, "playback_done")).toEqual([
     { type: "playback_done", id: 47, status: "muted" },
@@ -1654,3 +1658,31 @@ test("idle after interrupted reply drops unfinished audio and restores listening
   await page.getByRole("button", { name: "字幕", exact: true }).click();
   await expect(page.locator(".transcript")).not.toContainText("unfinished");
 });
+
+for (const replay of [false, true]) {
+  test("idle resume keeps ringback separate and recovers with replay=" + replay, async ({ page }) => {
+    const { mock, send } = await startStreamingCall(page, { ringbackStatus: 200 });
+    send("clip", { format: "aac" });
+    mock.peers[0].send(Buffer.alloc(32));
+    send("clip_end");
+    await expect.poll(() => page.evaluate(() => window.__clips.length)).toBe(2);
+    mock.controls.autoReady = false;
+    mock.peers[0].close({ code: 1012 });
+    await expect.poll(() => mock.peers.length).toBe(2);
+    expect(await page.evaluate(() => window.__clips.length)).toBe(2);
+    send("ready", { busy: false });
+    await expect(page.locator(".call-status")).toContainText("正在说话");
+    await page.evaluate(() => window.__audio.onended());
+    if (replay) {
+      send("reply_end", { id: "replayed" });
+      await expect.poll(() => packets(mock, "playback_done")).toEqual([
+        { type: "playback_done", id: "replayed", status: "ended" },
+      ]);
+    }
+    await expect(page.locator(".call-status")).toContainText("正在聆听");
+    await expect.poll(() => packets(mock, "availability").at(-1)).toMatchObject({
+      available: true, listening: true,
+    });
+    if (!replay) expect(packets(mock, "playback_done")).toEqual([]);
+  });
+}

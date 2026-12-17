@@ -50,6 +50,7 @@ export default {
   microphoneEnded: "麦克风已不可用，通话已结束。",
   recordingFailed: "录音失败，请检查麦克风后重试。",
   ringbackFailed: "拨号音加载或播放失败，仍可继续通话。",
+  replyTooLarge: "回复音频超出缓冲上限，已跳过该条语音。请查看字幕。",
   playbackFailed: "回复音频播放失败，请查看字幕。",
   playbackTimeout: "音频播放超时，请查看字幕。",
   invalidAudio: "服务器返回了不支持的音频格式。",

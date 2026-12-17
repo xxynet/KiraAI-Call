@@ -9,6 +9,7 @@ function setup(t) {
   const original = globalThis.Audio;
   globalThis.Audio = class {
     constructor() {
+      this.currentTime = 0;
       clips.push(this);
     }
     async play() {}
@@ -85,7 +86,7 @@ test("hangup stops queued replies, ignores late events and drops unfinished clip
   assert.equal(player.isPlaying(), false);
 });
 
-test("raw PCM starts before clip_end and retains split samples across disconnect", (t) => {
+function mockPCM(t) {
   const nodes = [];
   const original = globalThis.AudioContext;
   globalThis.AudioContext = class {
@@ -102,6 +103,7 @@ test("raw PCM starts before clip_end and retains split samples across disconnect
     createBufferSource() {
       return {
         connect() {},
+        context: this,
         start(at) {
           nodes.push({ node: this, at });
         },
@@ -111,6 +113,11 @@ test("raw PCM starts before clip_end and retains split samples across disconnect
   t.after(() => {
     globalThis.AudioContext = original;
   });
+  return nodes;
+}
+
+test("raw PCM starts before clip_end and retains split samples across disconnect", (t) => {
+  const nodes = mockPCM(t);
   const { player, receipts } = setup(t);
   player.begin("pcm");
   player.write(new Uint8Array(1921).fill(0xff));
@@ -139,4 +146,164 @@ test("discard cancels only the provisional reply", (t) => {
   assert.equal(clips.length, 1);
   assert.deepEqual(receipts, [[1, "ended"]]);
   assert.equal(player.isPlaying(), false);
+});
+
+test("mute counts only when playback advances, including a partial mute", (t) => {
+  const { player, receipts, clips } = setup(t);
+  for (const id of ["buffer", "stall", "partial", "whole"]) {
+    player.mute(true);
+    player.begin("aac");
+    player.write(new Uint8Array(20));
+    if (id === "buffer") player.mute(false);
+    player.endClip();
+    player.endReply(id);
+    const audio = clips.at(-1);
+    if (id === "stall") player.mute(false);
+    audio.currentTime = 0.3;
+    if (id === "partial") player.mute(false);
+    audio.currentTime = 1;
+    audio.onended();
+  }
+  assert.deepEqual(receipts, [
+    ["buffer", "ended"],
+    ["stall", "ended"],
+    ["partial", "muted"],
+    ["whole", "muted"],
+  ]);
+});
+
+test("disconnect removes only legacy audio in either queue order", (t) => {
+  const { player, clips, sentence, receipts } = setup(t);
+  player.enqueue("YQ==", "audio/mpeg", 1);
+  sentence();
+  player.endReply(2);
+  player.enqueue("YQ==", "audio/mpeg", 3);
+  player.disconnect();
+  assert.equal(clips[0].paused, true);
+  assert.equal(clips.length, 2);
+  player.enqueue("YQ==", "audio/mpeg", 4);
+  player.disconnect();
+  clips[1].currentTime = 1;
+  clips[1].onended();
+  assert.deepEqual(receipts, [
+    [1, "stopped"],
+    [3, "stopped"],
+    [4, "stopped"],
+    [2, "ended"],
+  ]);
+  assert.equal(player.isPlaying(), false);
+});
+
+test("WAV rejects aligned truncation but allows both unknown length markers", (t) => {
+  const nodes = mockPCM(t);
+  const { player, receipts, errors } = setup(t);
+  const wav = Buffer.alloc(44 + 2400);
+  wav.write("RIFF");
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(24000, 24);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  for (const size of [4800, 2400, 0, 0xffffffff]) {
+    wav.writeUInt32LE(size, 40);
+    player.begin("wav");
+    player.write(wav);
+    player.endClip();
+    player.endReply(size);
+    if (size !== 4800) nodes.at(-1).node.onended();
+  }
+  assert.match(errors[0].cause.message, /Truncated WAV/);
+  assert.deepEqual(receipts, [
+    [4800, "error"],
+    [2400, "ended"],
+    [0, "ended"],
+    [0xffffffff, "ended"],
+  ]);
+});
+
+test("clip and queue limits release rejected audio and allow the next reply", (t) => {
+  const { player, clips, sentence, receipts, errors } = setup(t);
+  const large = new Uint8Array(16 * 1024 * 1024);
+  sentence();
+  player.endReply(1);
+  player.begin("aac");
+  player.write(large);
+  player.write(new Uint8Array(1));
+  player.endClip();
+  sentence();
+  player.endReply(2);
+  player.begin("aac");
+  player.write(large);
+  player.endClip();
+  player.begin("aac");
+  player.write(large);
+  player.endReply(3);
+  assert.deepEqual(
+    errors.map((e) => e.message),
+    ["replyTooLarge", "replyTooLarge"],
+  );
+  assert.equal(clips.length, 1);
+  clips[0].onended();
+  sentence();
+  player.endReply(4);
+  clips[1].onended();
+  assert.deepEqual(receipts, [
+    [2, "error"],
+    [3, "error"],
+    [1, "ended"],
+    [4, "ended"],
+  ]);
+  assert.equal(player.isPlaying(), false);
+});
+
+test("overflow stops active output and discard frees the frame budget", (t) => {
+  const { player, clips, sentence, receipts } = setup(t);
+  sentence();
+  player.begin("aac");
+  const frame = new Uint8Array(1);
+  for (let i = 0; i < 32768; i++) player.write(frame);
+  assert.equal(clips[0].paused, true);
+  player.discard();
+  sentence();
+  player.endReply(1);
+  clips[1].onended();
+  assert.deepEqual(receipts, [[1, "ended"]]);
+});
+
+test("buffered WAV also rejects a short data section without Web Audio", (t) => {
+  const { player, clips, receipts } = setup(t);
+  const wav = Buffer.alloc(24);
+  wav.write("RIFF");
+  wav.write("WAVEdata", 8);
+  wav.writeUInt32LE(8, 16);
+  player.begin("wav");
+  player.write(wav);
+  player.endClip();
+  player.endReply(42);
+  assert.equal(clips.length, 0);
+  assert.deepEqual(receipts, [[42, "error"]]);
+});
+
+test("PCM mute during buffering does not count until scheduled samples advance", (t) => {
+  const nodes = mockPCM(t);
+  const { player, receipts } = setup(t);
+  for (const id of [1, 2]) {
+    player.mute(true);
+    player.begin("pcm");
+    player.write(new Uint8Array(100));
+    if (id === 1) player.mute(false);
+    player.write(new Uint8Array(1900));
+    player.endClip();
+    player.endReply(id);
+    const node = nodes.at(-1).node;
+    node.context.currentTime = 1;
+    node.onended();
+  }
+  assert.deepEqual(receipts, [
+    [1, "ended"],
+    [2, "muted"],
+  ]);
 });
