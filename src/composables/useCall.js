@@ -123,6 +123,7 @@ function report(error) {
     state.ready = false;
   }
 }
+let hangupTone;
 const ringback = createRingback({ onError: report });
 function resetRingback() {
   ringbackController?.abort();
@@ -515,6 +516,7 @@ async function startCall() {
   state.active = true;
   state.error = "";
   state.status = "connecting";
+  hangupTone?.pause();
   ringback.start();
   state.duration = 0;
   state.messages = [];
@@ -635,6 +637,14 @@ async function endCall(interrupted = false, notifyServer = true) {
   if (notifyServer) availability(false);
   else state.callReady = false;
   player?.stop();
+  if (connectedAt !== null && state.audio) {
+    try {
+      hangupTone = new Audio("/hangup.mp3");
+      void hangupTone.play().catch((error) => console.error("[hangup]", error));
+    } catch (error) {
+      console.error("[hangup]", error);
+    }
+  }
   if (notifyServer && socket?.isOpen()) socket.sendControl("hangup");
   state.callReady = false;
   state.active = false;
@@ -691,6 +701,7 @@ function toggleAudio() {
   state.audio = !state.audio;
   player?.mute(!state.audio);
   ringback.mute(!state.audio);
+  if (hangupTone) hangupTone.muted = !state.audio;
 }
 function clearContext() {
   if (

@@ -102,6 +102,7 @@ npm run android:build
 - App 限制单句流式音频为 16 MiB，播放中及排队音频合计最多 32 MiB、32768 个二进制帧、256 个片段。超限跳过该条语音，保留字幕并上报播放失败。
 - 每句从 `clip` 开始，接收二进制音频帧，到 `clip_end` 结束。收到 `reply_end` 并播完队列后，用该回复的 id 发送 `playback_done`，状态为 ended、muted、error 或 stopped。
 - 断线保留当前流的解码状态和播放队列，恢复原通话后补发回执。保留回复期间不叠加拨号音。重连时若服务端已空闲，等待积压消息补齐，连续 3 秒未收到后续内容时清除未完成的回复并恢复收音。旧版 `audio` 消息使用整段播放，断线时停止并在恢复后补发 stopped。
+- 已接通的电话结束时播放本地三连音，受通话声音开关控制。音源为 [getting hung up on three beeps.wav](https://freesound.org/people/lyd4tuna/sounds/453267/) · lyd4tuna · CC0。
 - 用户主动挂断时发送 hangup，服务端返回 fatal 错误时停止通话。
 - 收到服务端 ended 消息时正常结束通话，不回发 hangup，不尝试重连；停止录音、音频和 Android 前台通话服务。已接通的通话保存为正常结束，接通前结束不创建通话记录。
 
