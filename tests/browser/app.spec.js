@@ -1277,7 +1277,8 @@ test("拨号音鉴权加载一次，真实音频循环、静音，ready 立即�
   expect(packets(mock, "playback_done")).toHaveLength(0);
   await page.getByRole("button", { name: "结束通话", exact: true }).click();
   await page.getByRole("button", { name: "拨号", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => window.__clips.length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.__clips.filter(clip => clip.loop).length)).toBe(2);
+  expect(await page.evaluate(() => window.__clips.filter(clip => clip.src.endsWith("/hangup.mp3")).length)).toBe(1);
   expect(mock.requests.filter((x) => x.path.endsWith("/ringback/audio"))).toHaveLength(1);
   await page.getByRole("button", { name: "结束通话", exact: true }).click();
   expect(await page.evaluate(() => window.__clips.every((audio) => audio.paused))).toBe(true);
@@ -1297,7 +1298,7 @@ test("拨号音在重连期间恢复，失败和退出登录后停止并释放�
   expect(packets(mock, "start")[1]).toEqual({ type: "start", call_id: "call-for-test" });
   mock.peers[1].send(JSON.stringify({ type: "error", fatal: true, message: "Preparation failed" }));
   await expect(page.locator(".in-call-shell")).toHaveCount(0);
-  expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
+  expect(await page.evaluate(() => window.__clips.filter(clip => clip.loop).map(clip => clip.paused))).toEqual([true, true]);
   await page.getByRole("button", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "退出并清除密钥", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.__revokedUrls.length)).toBe(1);
@@ -1502,8 +1503,8 @@ for (const native of [false, true]) {
     peer.close({ code: 1000 });
     await expect(page.locator(".in-call-shell")).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__stoppedTracks)).toBe(1);
-    expect(await page.evaluate(() => window.__audio.paused)).toBe(true);
-    expect(await page.evaluate(() => window.__clips.length)).toBe(1);
+    expect(await page.evaluate(() => window.__clips.map(clip => clip.paused))).toEqual([true, false]);
+    expect(await page.evaluate(() => window.__audio.src)).toBe("/hangup.mp3");
     if (native) {
       await expect.poll(() => page.evaluate(() => window.__nativeCall.stops)).toBe(1);
       expect(await page.evaluate(() => window.__nativeCall.active)).toBe(false);
@@ -1686,3 +1687,28 @@ for (const replay of [false, true]) {
     if (!replay) expect(packets(mock, "playback_done")).toEqual([]);
   });
 }
+
+test("AI 挂断播放一次本地三连音，不回发挂断", async ({ page }) => {
+  const mock = await mockBackend(page, { realAudio: true });
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  mock.peers[0].send(JSON.stringify({ type: "ended" }));
+  await expect.poll(() => page.evaluate(() => window.__clips.filter(
+    clip => clip.src.endsWith("/hangup.mp3") && clip.ended && clip.duration > 1.5,
+  ).length)).toBe(1);
+  expect(packets(mock, "hangup")).toHaveLength(0);
+});
+
+test("关闭通话声音时手动挂断保持静音", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await page.getByRole("button", { name: "通话声音", exact: true }).click();
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  await expect.poll(() => packets(mock, "hangup").length).toBe(1);
+  expect(await page.evaluate(() => window.__clips.some(clip => clip.src.endsWith("/hangup.mp3")))).toBe(false);
+});
