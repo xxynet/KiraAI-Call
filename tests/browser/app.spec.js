@@ -1712,3 +1712,20 @@ test("关闭通话声音时手动挂断保持静音", async ({ page }) => {
   await expect.poll(() => packets(mock, "hangup").length).toBe(1);
   expect(await page.evaluate(() => window.__clips.some(clip => clip.src.endsWith("/hangup.mp3")))).toBe(false);
 });
+
+test("挂断后切换通话声音会静音和恢复同一个挂断音", async ({ page }) => {
+  const mock = await mockBackend(page);
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  mock.peers[0].send(JSON.stringify({ type: "ended" }));
+  await expect(page.locator(".in-call-shell")).toHaveCount(0);
+  await page.evaluate(() => { window.__audio.currentTime = 0.5; });
+  await page.getByRole("button", { name: "通话声音", exact: true }).click();
+  expect(await page.evaluate(() => window.__audio.muted)).toBe(true);
+  await page.getByRole("button", { name: "声音已关闭", exact: true }).click();
+  expect(await page.evaluate(() => window.__clips.map(clip => [
+    clip.src, clip.muted, clip.currentTime,
+  ]))).toEqual([["/hangup.mp3", false, 0.5]]);
+});

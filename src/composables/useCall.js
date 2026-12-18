@@ -701,6 +701,7 @@ function toggleAudio() {
   state.audio = !state.audio;
   player?.mute(!state.audio);
   ringback.mute(!state.audio);
+  if (hangupTone) hangupTone.muted = !state.audio;
 }
 function clearContext() {
   if (
