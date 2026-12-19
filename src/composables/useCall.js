@@ -822,10 +822,10 @@ export async function bindLifecycle(onBack) {
     );
     handles.push(
       await App.addListener("backButton", () => {
-        if (state.captions) state.captions = false;
-        else if (state.active && supportsBackgroundCall()) App.minimizeApp();
+        if (onBack()) return;
+        if (state.active && supportsBackgroundCall()) App.minimizeApp();
         else if (state.active) void endCall();
-        else if (!onBack()) App.exitApp();
+        else App.exitApp();
       }),
     );
   }

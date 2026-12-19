@@ -357,16 +357,18 @@ test("真实 WebM 采集、二进制协议、AI 回复期间暂停收音、字�
   expect(packets(mock, "audio_end").length).toBe(1);
   await page.getByRole("button", { name: "字幕", exact: true }).click();
   await expect(page.locator(".transcript")).toContainText("我在呢，慢慢说。");
-  await page.screenshot({ path: "test-results/screenshots/captions-390.png" });
+  await page.screenshot({ path: "test-results/screenshots/captions-390.png", animations: "disabled" });
   await page.getByRole("button", { name: "关闭", exact: true }).click();
   await page.evaluate(() => window.__audio.onended());
   await expect
     .poll(() => packets(mock, "playback_done"))
     .toContainEqual({ type: "playback_done", id: "reply-1", status: "ended" });
   await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await page.getByRole("button", { name: "通话设置" }).click();
   await expect(
     page.getByRole("button", { name: "清除对话", exact: true }),
   ).toBeEnabled();
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "静音", exact: true }).click();
   await expect(page.locator(".call-status")).toContainText("已静音");
   await page.getByRole("button", { name: "取消静音", exact: true }).click();
@@ -447,6 +449,7 @@ test("清空上下文等待服务端确认，切后台释放麦克风", async ({
   mock.peers[0].send(
     JSON.stringify({ type: "transcript", role: "user", text: "待清空内容" }),
   );
+  await page.getByRole("button", { name: "通话设置" }).click();
   await page.getByRole("button", { name: "清除对话", exact: true }).click();
   await expect
     .poll(() =>
@@ -771,9 +774,11 @@ test("拨号等待 ready 才收音计时，busy 恢复等待 idle", async ({ pag
   await page.getByRole("button", { name: "拨号", exact: true }).click();
   await expect.poll(() => packets(mock, "start").length).toBe(1);
   await expect(page.locator(".call-status")).toContainText("正在拨号中");
+  await page.getByRole("button", { name: "通话设置" }).click();
   await expect(
     page.getByRole("button", { name: "清除对话", exact: true }),
   ).toBeDisabled();
+  await page.keyboard.press("Escape");
   await page.evaluate(() => window.__speak(true));
   await page.waitForTimeout(1200);
   await page.evaluate(() => window.__speak(false));
@@ -1056,6 +1061,8 @@ test("通话屏滚动时标题栏固定在顶部", async ({ page }) => {
   await connect(page);
   await page.getByRole("button", { name: "拨号", exact: true }).click();
   await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await expect(page.locator(".hangup-button")).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ width: 320, height: 340 });
   await page
     .locator(".in-call-shell")
     .evaluate((element) => element.scrollTo(0, 400));
@@ -1145,6 +1152,14 @@ test("Android 切后台和返回键保留原通话，可继续上传和播放并
   await connect(page);
   await page.getByRole("button", { name: "拨号", exact: true }).click();
   await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await page.getByRole("button", { name: "字幕", exact: true }).click();
+  await page.getByRole("button", { name: "通话设置" }).click();
+  await page.evaluate(() => window.__emitNative("App", "backButton"));
+  await expect(page.locator(".call-options")).toBeHidden();
+  await expect(page.locator(".caption-panel")).toBeVisible();
+  await page.evaluate(() => window.__emitNative("App", "backButton"));
+  await expect(page.locator(".caption-panel")).toBeHidden();
+  expect(await page.evaluate(() => window.__nativeCall.minimized)).toBe(0);
   await page.evaluate(() => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
     document.dispatchEvent(new Event("visibilitychange"));
@@ -1441,6 +1456,7 @@ test("聆听状态区分拨号、静音、讲话、思考与清除，不由声�
   mock.peers[0].send(JSON.stringify({ type: "status", state: "idle" }));
   await expect.poll(() => packets(mock, "availability").at(-1)?.listening).toBe(true);
   const beforeClear = packets(mock, "availability").length;
+  await page.getByRole("button", { name: "通话设置" }).click();
   await page.getByRole("button", { name: "清除对话", exact: true }).click();
   await expect.poll(() => packets(mock, "clear").length).toBe(1);
   expect(packets(mock, "availability")[beforeClear]).toMatchObject({ available: false, listening: false });
@@ -1728,4 +1744,47 @@ test("挂断后切换通话声音会静音和恢复同一个挂断音", async ({
   expect(await page.evaluate(() => window.__clips.map(clip => [
     clip.src, clip.muted, clip.currentTime,
   ]))).toEqual([["/hangup.mp3", false, 0.5]]);
+});
+
+test("实时字幕开关、历史滚动与窄屏通话状态", async ({ page }) => {
+  const { send } = await startStreamingCall(page);
+  const live = page.locator(".live-captions");
+  send("transcript", { role: "user", text: "今天想和你聊聊。" });
+  send("caption", { delta: "我在呢，" });
+  send("caption", { delta: "慢慢说。" });
+  await expect(live).toContainText("我在呢，慢慢说。");
+  await page.screenshot({ path: "test-results/screenshots/live-call.png" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.screenshot({ path: "test-results/screenshots/live-dark.png", animations: "disabled" });
+  await page.getByRole("button", { name: "通话设置" }).click();
+  await page.getByRole("switch", { name: "实时字幕" }).uncheck();
+  await page.keyboard.press("Escape");
+  await expect(live).toBeHidden();
+  await expect(live).not.toContainText("慢慢说");
+  await page.getByRole("button", { name: "字幕", exact: true }).click();
+  await expect(page.locator(".header-status")).toContainText("思考中");
+  const log = page.locator(".transcript");
+  await expect(log).toContainText("我在呢，慢慢说。");
+  send("discard");
+  await expect(log).not.toContainText("慢慢说");
+  for (let i = 0; i < 24; i++) {
+    send("transcript", { role: "user", text: "记录".repeat(32) + i });
+  }
+  await expect(log).toContainText("记录23");
+  const gap = () => log.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await expect.poll(gap).toBeLessThan(2);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect.poll(gap).toBeLessThan(2);
+  await log.evaluate(el => { el.scrollTop = 50; });
+  await page.waitForFunction(() => document.querySelector(".transcript").scrollTop === 50);
+  await page.setViewportSize({ width: 390, height: 844 });
+  send("caption", { delta: "新内容" });
+  await expect(log).toContainText("新内容");
+  expect(await gap()).toBeGreaterThan(100);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.locator(".contact")).toBeVisible();
+  await expect(log).toBeVisible();
+  await expect(page.locator(".header-status")).toBeHidden();
+  await expect(page.locator(".hangup-button")).toBeInViewport();
 });

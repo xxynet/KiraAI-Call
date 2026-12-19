@@ -129,6 +129,7 @@ export default {
   desktopTagline: "LESS TYPING.\nMORE FEELING.",
   desktopFooter: "KIRA CONNECTION · EST. 2026",
   orbitLabel: "KIRA CONNECTION",
+  callOptions: "通话设置",
   liveTranscript: "实时字幕",
   pageTitle: "AI 通话",
   voiceCall: "语音通话",

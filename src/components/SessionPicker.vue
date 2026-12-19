@@ -30,34 +30,34 @@ watch(
 </script>
 <template>
   <div class="session-picker">
-    <div class="session-heading">
-      <span>{{ t("sessionLabel") }}</span
-      ><button
+    <div class="session-row">
+      <button
+        class="session-trigger"
+        :disabled="disabled || loading"
+        aria-haspopup="dialog"
+        :aria-label="t('sessionLabel')"
+        @click="dialog.showModal()"
+      >
+        <span>{{
+          loading
+            ? t("sessionsLoading")
+            : sessions.find((item) => item.id === modelValue)?.title ||
+              modelValue ||
+              t("selectSession")
+        }}</span
+        ><AppIcon name="back" :size="16" />
+      </button>
+      <button
+        class="refresh-session"
         :disabled="disabled || loading"
         :aria-label="t('refreshSessions')"
         @click="emit('refresh')"
       >
-        <AppIcon name="refresh" :size="16" />{{ t("refreshSessions") }}
+        <AppIcon name="refresh" :size="18" />
       </button>
     </div>
-    <button
-      class="session-trigger"
-      :disabled="disabled || loading"
-      aria-haspopup="dialog"
-      :aria-label="t('sessionLabel')"
-      @click="dialog.showModal()"
-    >
-      <span>{{
-        loading
-          ? t("sessionsLoading")
-          : sessions.find((item) => item.id === modelValue)?.title ||
-            modelValue ||
-            t("selectSession")
-      }}</span
-      ><AppIcon name="up" :size="16" />
-    </button>
-    <p class="session-hint">
-      {{ t(sessions.length ? "sessionHintCall" : "noSessions") }}
+    <p v-if="!loading && !sessions.length" class="session-hint">
+      {{ t("noSessions") }}
     </p>
     <dialog
       ref="dialog"
@@ -75,6 +75,7 @@ watch(
           <AppIcon name="close" />
         </button>
       </header>
+      <p v-if="sessions.length" class="session-hint">{{ t("sessionHintCall") }}</p>
       <div class="session-list">
         <button
           v-for="session in sessions"
