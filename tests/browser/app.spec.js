@@ -18,6 +18,7 @@ async function mockBackend(
     peers = [];
   const controls = {
     offline: false,
+    avatar: false,
     autoReady: true,
     readyBusy: false,
     ringbackStatus,
@@ -76,6 +77,11 @@ async function mockBackend(
       body: req.postDataJSON(),
       authorization: req.headers().authorization,
     });
+    if (url.pathname.endsWith("/reference-image") && controls.avatar) {
+      const icon = await page.request.get("/icon.svg");
+      await route.fulfill({ headers, contentType: "image/svg+xml", body: await icon.body() });
+      return;
+    }
     if (url.pathname.endsWith("/ringback/audio")) {
       if (delayedRingback)
         await new Promise((resolve) => { controls.releaseRingback = resolve; });
@@ -109,7 +115,7 @@ async function mockBackend(
                 ? "mock-session-" + ++loginCount
                 : "mock-session-jwt",
             }
-          : { id: "kira", name: "Kira", reference_image_path: null };
+          : { id: "kira", name: "Kira", reference_image_path: controls.avatar ? "icon.svg" : null };
     await route.fulfill({
       status:
         controls.sessionsError && url.pathname.endsWith("/sessions")
@@ -1787,4 +1793,39 @@ test("实时字幕开关、历史滚动与窄屏通话状态", async ({ page }) 
   await expect(log).toBeVisible();
   await expect(page.locator(".header-status")).toBeHidden();
   await expect(page.locator(".hangup-button")).toBeInViewport();
+});
+
+test("最近通话列表与详情只使用各自保存的头像", async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.controls.avatar = true;
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await expect(page.locator(".avatar-inner img")).toBeVisible();
+  await page.getByRole("button", { name: "结束通话", exact: true }).click();
+  await page.getByRole("button", { name: "最近", exact: true }).click();
+  const rows = page.locator(".history-row");
+  const photo = rows.first().locator("img");
+  await expect(photo).toHaveAttribute("src", /^data:image\//);
+  await expect.poll(() => photo.evaluate(img => img.naturalWidth)).toBe(96);
+  await rows.first().click();
+  await expect(page.locator(".record-summary img")).toHaveAttribute("src", await photo.getAttribute("src"));
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(k => k.endsWith("kira-call:history"));
+    const [saved] = JSON.parse(localStorage.getItem(key));
+    const withoutPhoto = { ...saved, id: "no-photo", avatar: "" };
+    localStorage.setItem(key, JSON.stringify([saved, withoutPhoto]));
+  });
+  await page.reload();
+  await expect(page.locator(".contact img")).toBeVisible();
+  await page.getByRole("button", { name: "最近", exact: true }).click();
+  await expect(rows.nth(1).locator(".avatar-fallback")).toHaveText("K");
+  await rows.nth(1).click();
+  await expect(page.locator(".record-summary .avatar-fallback")).toHaveText("K");
+  mock.controls.offline = true;
+  await page.reload();
+  await page.getByRole("button", { name: "最近", exact: true }).click();
+  await expect.poll(() => photo.evaluate(img => img.naturalWidth)).toBe(96);
+  await expect(rows.nth(1).locator(".avatar-fallback")).toHaveText("K");
 });
