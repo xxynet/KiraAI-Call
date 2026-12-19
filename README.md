@@ -1,6 +1,6 @@
 # KiraAI Call
 
-Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-plugin-phone-call 1.2.4 与 KiraAI 3.5.0+ 当前源码实现，连接现有服务，不修改后端插件。
+Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-plugin-phone-call 1.2.5 与 KiraAI 3.5.0+ 当前源码实现，连接现有服务，不修改后端插件。
 
 ## 使用
 
@@ -81,7 +81,7 @@ npm run android:build
 
 可通过 `KIRAAI_ANDROID_CONFIG` 指定另一个绝对配置路径，命令行脚本和 Gradle 使用相同规则。配置内的相对路径均以配置文件所在目录为基准。自行配置发布证书时填写 `signing` 各字段；配置示例中的空 `storeFile` 允许首次生成演示签名，已有签名不会被覆盖。
 
-输出：`android/app/build/outputs/apk/release/app-release.apk`。包名 `io.github.xxynet.kiraaicall`，版本 1.3.1（131），原生 minSdk 24。设备需安装支持 WebM MediaRecorder 的较新 Android System WebView。公开发布前确定长期使用的签名证书，并妥善备份；更换证书会影响已有安装的覆盖升级。
+输出：`android/app/build/outputs/apk/release/app-release.apk`。包名 `io.github.xxynet.kiraaicall`，版本 1.3.2（132），原生 minSdk 24。设备需安装支持 WebM MediaRecorder 的较新 Android System WebView。公开发布前确定长期使用的签名证书，并妥善备份；更换证书会影响已有安装的覆盖升级。
 
 项目内的 `node_modules`、`dist` 和 Android 构建目录由 Git 忽略。Playwright 运行时会生成 `test-results`，测试截图输出到 `test-results/screenshots`；测试产物不应提交，测试后可删除。本机 SDK、签名、私有配置、临时日志及开发备份不放入源码目录。
 
@@ -112,7 +112,7 @@ npm run android:build
 
 插件 PR #8 的静默接话由服务端计时：默认连续聆听 30 秒后主动尝试一次，通过插件的 silence.enabled、silence.timeout（0.1–3600 秒）、silence.max_prompts（1–10 次）调整。拨号、思考、播放、麦克风静音及断线不计时，恢复聆听后重新计时；用户提交新语音或清除通话上下文才重置主动次数，切换静音和重连不重置。App 不建立另一套静默计时器，主动回复沿用现有字幕、音频与播放回执。
 
-摘要准备和单轮请求使用 610 秒本地上限，对应插件可配置的 600 秒最大预算并留出传输时间；服务端默认准备 55 秒、单轮 100 秒。头像和 HTTP 请求有独立超时。插件 1.2.4 的后台任务结果和静默接话与普通回复使用相同的流式字幕及语音协议，无需另加任务发送接口。字幕本地留存开关不影响插件在服务器保存语音转写与回复。
+摘要准备和单轮请求使用 610 秒本地上限，对应插件可配置的 600 秒最大预算并留出传输时间；服务端默认准备 55 秒、单轮 100 秒。头像和 HTTP 请求有独立超时。插件 1.2.5 的后台任务结果和静默接话与普通回复使用相同的流式字幕及语音协议，无需另加任务发送接口。字幕本地留存开关不影响插件在服务器保存语音转写与回复。
 
 ## 结构
 
@@ -133,7 +133,7 @@ npm run android:build
 
 ## GitHub Actions 自动发版
 
-推送稳定版本 tag（例如 `v1.3.1`）会触发 `.github/workflows/release.yml`：在 Windows runner 上运行单元测试和 Edge 浏览器回归，构建并验证签名 APK，再发布 GitHub Release。Release 附带 `KiraAI-Call-v1.3.1.apk` 和 `SHA256SUMS.txt`，说明由 GitHub 自动生成。构建失败时不会进入发布阶段。
+推送稳定版本 tag（例如 `v1.3.2`）会触发 `.github/workflows/release.yml`：在 Windows runner 上运行单元测试和 Edge 浏览器回归，构建并验证签名 APK，再发布 GitHub Release。Release 附带 `KiraAI-Call-v1.3.2.apk` 和 `SHA256SUMS.txt`，说明由 GitHub 自动生成。构建失败时不会进入发布阶段。
 
 发布前同步修改 `package.json`、`package-lock.json`、`android/app/build.gradle` 的版本与本文版本说明；Android `versionCode` 必须递增。工作流会校验 tag 与 npm/Android 版本一致、锁文件版本一致，以及 APK 的版本、包名和签名。
 
@@ -153,11 +153,11 @@ npm run android:build
 ```powershell
 git switch main
 git pull --ff-only
-node scripts/release/check-version.cjs v1.3.1
-git tag v1.3.1
-git push origin v1.3.1
+node scripts/release/check-version.cjs v1.3.2
+git tag v1.3.2
+git push origin v1.3.2
 ```
 
-首次构建失败时，可在 Actions 的 Release Android APK 页面选择 Run workflow，使用 `main` 上的最新工作流，并填写已存在的 tag（例如 `v1.3.1`）重试。手动运行仍检出该 tag 的源码并校验版本，无需移动或重建 tag；已成功发布的版本不应重复发布。
+首次构建失败时，可在 Actions 的 Release Android APK 页面选择 Run workflow，使用 `main` 上的最新工作流，并填写已存在的 tag（例如 `v1.3.2`）重试。手动运行仍检出该 tag 的源码并校验版本，无需移动或重建 tag；已成功发布的版本不应重复发布。
 
 仅推送分支或合并 PR 不会发版。发布流程只接受 `vX.Y.Z` 稳定版本；测试和 Android 真机验证分别进行，自动构建不能代替实体设备通话验证。
