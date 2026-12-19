@@ -5,9 +5,8 @@ defineProps({
   active: Boolean,
   muted: Boolean,
   audio: Boolean,
-  captions: Boolean,
 });
-defineEmits(["mute", "audio", "captions"]);
+defineEmits(["mute", "audio"]);
 </script>
 <template>
   <div class="call-controls" :aria-label="t('controls')">
@@ -20,6 +19,7 @@ defineEmits(["mute", "audio", "captions"]);
       <span><AppIcon :name="muted ? 'micoff' : 'mic'" :size="26" /></span
       >{{ t(muted ? "micUnmute" : "micMute") }}
     </button>
+    <slot />
     <button
       :class="{ 'audio-off': !audio }"
       :aria-pressed="audio"
@@ -27,14 +27,6 @@ defineEmits(["mute", "audio", "captions"]);
     >
       <span><AppIcon :name="audio ? 'volume' : 'volumeoff'" :size="26" /></span
       >{{ t(audio ? "replyAudio" : "replyAudioOff") }}
-    </button>
-    <button
-      :class="{ selected: captions }"
-      :aria-pressed="captions"
-      :aria-expanded="captions"
-      @click="$emit('captions')"
-    >
-      <span><AppIcon name="captions" :size="26" /></span>{{ t("captions") }}
     </button>
   </div>
 </template>
