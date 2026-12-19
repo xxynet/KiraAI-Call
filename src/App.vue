@@ -67,6 +67,11 @@ const formatDuration = (seconds) =>
   [Math.floor(seconds / 60), seconds % 60]
     .map((value) => String(value).padStart(2, "0"))
     .join(":");
+function recordAvatar(record) {
+  if (typeof record.avatar === "string" && record.avatar.startsWith("data:image/"))
+    return record.avatar;
+  return "";
+}
 function formatDate(date) {
   return new Date(date).toLocaleString(
     settings.locale === "zh" ? "zh-CN" : "en-US",
@@ -388,8 +393,9 @@ onUnmounted(() => {
           class="history-row"
           @click="selectedRecord = record"
         >
-          <span class="small-avatar">{{ Array.from(record.name)[0] }}</span
-          ><span class="history-copy"
+          <CallAvatar class="small-avatar" aria-hidden="true"
+            :name="record.name" :avatar="recordAvatar(record)" />
+          <span class="history-copy"
             ><strong>{{ record.name }}</strong
             ><small
               ><AppIcon
@@ -567,9 +573,8 @@ onUnmounted(() => {
           </button>
         </header>
         <div class="record-summary">
-          <span class="small-avatar">{{
-            Array.from(selectedRecord.name)[0]
-          }}</span>
+          <CallAvatar class="small-avatar" aria-hidden="true"
+            :name="selectedRecord.name" :avatar="recordAvatar(selectedRecord)" />
           <div>
             <h3>{{ selectedRecord.name }}</h3>
             <p v-if="selectedRecord.sessionId" class="record-session">

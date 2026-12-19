@@ -142,26 +142,47 @@ async function loadRingback(current) {
     if (ringbackController === controller) ringbackController = null;
   }
 }
+let avatarThumbnail = "";
 function resetAvatar() {
+  avatarThumbnail = "";
   if (state.avatar) URL.revokeObjectURL(state.avatar);
   state.avatar = "";
 }
+async function cacheAvatarThumbnail(url) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  if (state.avatar !== url) return;
+  // Keep a small, center-cropped snapshot since blob URLs expire on disconnect.
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 96;
+  const side = Math.min(image.naturalWidth, image.naturalHeight);
+  canvas.getContext("2d").drawImage(
+    image,
+    (image.naturalWidth - side) / 2,
+    (image.naturalHeight - side) / 2,
+    side, side, 0, 0, 96, 96,
+  );
+  avatarThumbnail = canvas.toDataURL("image/webp", 0.82);
+}
 async function refreshAvatar(persona, current) {
   avatarController?.abort();
-  avatarController = new AbortController();
+  const controller = new AbortController();
+  avatarController = controller;
   if (!persona?.id || !persona.reference_image_path) return;
   try {
     const blob = await request(
       server,
       "/api/personas/" + encodeURIComponent(persona.id) + "/reference-image",
-      { token, blob: true, signal: avatarController.signal },
+      { token, blob: true, signal: controller.signal },
     );
-    if (current === authGeneration && blob.type.startsWith("image/")) {
+    if (current === authGeneration && !controller.signal.aborted && blob.type.startsWith("image/")) {
       resetAvatar();
       state.avatar = URL.createObjectURL(blob);
+      await cacheAvatarThumbnail(state.avatar);
     }
   } catch (error) {
-    if (error.name !== "AbortError")
+    if (!controller.signal.aborted && error.name !== "AbortError")
       console.warn("Persona avatar unavailable", error);
   }
 }
@@ -630,6 +651,7 @@ async function startCall() {
 }
 async function endCall(interrupted = false, notifyServer = true) {
   if (!state.active || state.ending) return;
+  const thumbnail = avatarThumbnail;
   state.ending = true;
   cancelReplayTimer();
   removeDraft();
@@ -673,6 +695,7 @@ async function endCall(interrupted = false, notifyServer = true) {
       await addRecord({
         id: crypto.randomUUID(),
         name: state.persona?.name || t("assistant"),
+        avatar: thumbnail,
         sessionId: state.boundSession?.id,
         sessionTitle: state.boundSession?.title || "",
         date: new Date(connectedAt).toISOString(),
