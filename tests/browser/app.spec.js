@@ -1829,3 +1829,23 @@ test("最近通话列表与详情只使用各自保存的头像", async ({ page 
   await expect.poll(() => photo.evaluate(img => img.naturalWidth)).toBe(96);
   await expect(rows.nth(1).locator(".avatar-fallback")).toHaveText("K");
 });
+
+test("挂断清理期间页面卸载时保留通话头像", async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.controls.avatar = true;
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  await page.locator(".contact img").evaluate(img => img.decode());
+  await page.evaluate(() => {
+    // Unmount in the same task, before asynchronous recorder disposal finishes.
+    document.querySelector(".hangup-button").click();
+    document.querySelector("#app").__vue_app__.unmount();
+  });
+  const record = await page.waitForFunction(() => {
+    const key = Object.keys(localStorage).find(k => k.endsWith("kira-call:history"));
+    return key && JSON.parse(localStorage.getItem(key))[0];
+  });
+  expect((await record.jsonValue()).avatar).toMatch(/^data:image\//);
+});

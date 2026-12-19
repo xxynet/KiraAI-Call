@@ -651,6 +651,7 @@ async function startCall() {
 }
 async function endCall(interrupted = false, notifyServer = true) {
   if (!state.active || state.ending) return;
+  const thumbnail = avatarThumbnail;
   state.ending = true;
   cancelReplayTimer();
   removeDraft();
@@ -694,7 +695,7 @@ async function endCall(interrupted = false, notifyServer = true) {
       await addRecord({
         id: crypto.randomUUID(),
         name: state.persona?.name || t("assistant"),
-        avatar: avatarThumbnail,
+        avatar: thumbnail,
         sessionId: state.boundSession?.id,
         sessionTitle: state.boundSession?.title || "",
         date: new Date(connectedAt).toISOString(),
