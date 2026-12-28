@@ -1830,8 +1830,13 @@ test("实时字幕开关、历史滚动与窄屏通话状态", async ({ page }) 
   await expect.poll(gap).toBeLessThan(2);
   await page.setViewportSize({ width: 320, height: 568 });
   await expect.poll(gap).toBeLessThan(2);
-  await log.evaluate(el => { el.scrollTop = 50; });
-  await page.waitForFunction(() => document.querySelector(".transcript").scrollTop === 50);
+  await log.evaluate(el => new Promise(resolve => {
+    requestAnimationFrame(() => {
+      el.addEventListener("scroll", () => resolve(), { once: true });
+      el.scrollTop = 50;
+    });
+  }));
+  expect(await log.evaluate(el => el.scrollTop)).toBe(50);
   await page.setViewportSize({ width: 390, height: 844 });
   send("caption", { delta: "新内容" });
   await expect(log).toContainText("新内容");
