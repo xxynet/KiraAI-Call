@@ -444,8 +444,9 @@ function handleMessage(data) {
     interruptPending = false;
     return;
   }
+  // Let reply_end reach the player so a stopped stream gets its late receipt.
   if (interruptPending && [
-    "status", "caption", "discard", "clip", "chunk", "clip_end", "reply_end", "audio",
+    "status", "caption", "discard", "clip", "chunk", "clip_end", "audio",
   ].includes(data.type)) return;
   if (replayTimer != null) {
     if (["caption", "chunk", "clip", "clip_end", "transcript"].includes(data.type))
