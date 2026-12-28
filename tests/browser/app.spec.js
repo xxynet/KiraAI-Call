@@ -21,6 +21,7 @@ async function mockBackend(
     avatar: false,
     autoReady: true,
     readyBusy: false,
+    interruptible: false,
     ringbackStatus,
     releaseRingback: null,
     sessionsError: false,
@@ -150,7 +151,7 @@ async function mockBackend(
             );
             if (controls.autoReady)
               ws.send(
-                JSON.stringify({ type: "ready", busy: controls.readyBusy }),
+                JSON.stringify({ type: "ready", busy: controls.readyBusy, interruptible: controls.interruptible }),
               );
           }
           if (control.type === "clear")
@@ -303,6 +304,32 @@ for (const width of [320, 390, 768, 1440])
     ).toBe(true);
     expect(errors).toEqual([]);
   });
+test("开口打断播放后保留当前录音并继续同一通话", async ({ page }) => {
+  const mock = await mockBackend(page);
+  mock.controls.interruptible = true;
+  await page.goto("/");
+  await connect(page);
+  await page.getByRole("button", { name: "拨号", exact: true }).click();
+  await expect(page.locator(".call-status")).toContainText("正在聆听");
+  const peer = mock.peers[0];
+  const send = (packet) => peer.send(JSON.stringify(packet));
+  send({ type: "status", state: "thinking" });
+  send({ type: "audio", id: "old", data: "YQ==", mime: "audio/mpeg" });
+  send({ type: "status", state: "idle" });
+  await expect(page.locator(".call-status")).toContainText("正在说话");
+  await page.evaluate(() => window.__speak(true));
+  await expect.poll(() => packets(mock, "interrupt").length).toBe(1);
+  await expect.poll(() => packets(mock, "playback_done")).toContainEqual({
+    type: "playback_done", id: "old", status: "stopped",
+  });
+  send({ type: "status", state: "speaking" });
+  send({ type: "interrupted" });
+  await page.evaluate(() => window.__speak(false));
+  await expect.poll(() => packets(mock, "audio_end").length).toBe(1);
+  expect(packets(mock, "start")).toHaveLength(1);
+  expect(packets(mock, "hangup")).toHaveLength(0);
+});
+
 test("真实 WebM 采集、二进制协议、AI 回复期间暂停收音、字幕、静音、历史", async ({
   page,
 }) => {

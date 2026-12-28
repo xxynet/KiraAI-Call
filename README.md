@@ -21,7 +21,7 @@ Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-p
 - 自动检测讲话，约 0.8 秒静音后上传完整 WebM 音频片段。
 - 字幕随模型输出更新，最终文本替换草稿。插件撤销中间回复时丢弃草稿并停止相应播放。
 - 按句顺序播放流式语音。16 位 PCM WAV 和 24 kHz 单声道裸 PCM 使用 Web Audio，MP3 在 WebView 支持时使用 MediaSource，其他编码按句缓冲并由设备解码。每条回复在所有分句播放结束后统一回执。重连保留当前流，也可接收旧插件的整段音频。
-- 用户说话 → STT → LLM → TTS，回复播放时暂停采集，播放结束自动恢复聆听。
+- 用户说话 → STT → LLM → TTS，AI 思考或播放期间可直接开口打断，触发打断的语音会作为下一轮输入。麦克风静音时无法打断。
 - 通话计时、麦克风静音、通话声音开关、实时字幕。声音开关同时控制拨号音和 AI 回复，不切换听筒/扬声器设备。
 - 会话选择、最近消息摘要准备、通话消息写回原会话；清除对话只重置本次通话轮次。
 - 拨号和重连等待时循环播放插件配置的拨号音，接通、失败或挂断时停止；支持插件关闭拨号音或指定服务端自定义音频文件。加载或播放失败会提示完整错误，不阻止通话。修改插件拨号音配置并重载插件后，在 App 中重新连接服务器以加载新音频。
@@ -38,7 +38,7 @@ Vue 3 + Vite + Capacitor 开发的 KiraAI 语音通话 App。按本机 kira-ai-p
 - Android 使用系统 Keystore 中不可导出的 AES 密钥，对访问令牌做 AES-GCM 加密；只写入应用私有密文文件，I/O 在专用线程执行，应用已关闭系统备份。
 - 浏览器使用 Web Crypto AES-GCM 与 IndexedDB 保存密文和不可导出的 CryptoKey；这属于同源浏览器存储，不等同于 Android Keystore 的系统密钥隔离。
 
-这是 AI 网络语音通话，不提供真实电话号码拨号、来电接听或全双工打断。Android 拨号时取得麦克风权限并启动 microphone / mediaPlayback 前台服务，切换应用、按系统返回键或锁屏会继续原通话；通知栏可返回 App 或挂断。通话期间持有 CPU 唤醒锁，并由原生时钟驱动语音检测，挂断、连接失败、退出登录或关闭任务后停止服务并释放资源。Android 13+ 会请求通知权限；拒绝通知权限不阻止通话，但通知栏入口可能不可见。强制停止应用、系统回收进程、撤销麦克风权限仍会中断通话，不会自动重新拨号。浏览器版继续在切后台时挂断，不能使用 Android 的保活能力。
+这是 AI 网络语音通话，不提供真实电话号码拨号、来电接听。Android 拨号时取得麦克风权限并启动 microphone / mediaPlayback 前台服务，切换应用、按系统返回键或锁屏会继续原通话；通知栏可返回 App 或挂断。通话期间持有 CPU 唤醒锁，并由原生时钟驱动语音检测，挂断、连接失败、退出登录或关闭任务后停止服务并释放资源。Android 13+ 会请求通知权限；拒绝通知权限不阻止通话，但通知栏入口可能不可见。强制停止应用、系统回收进程、撤销麦克风权限仍会中断通话，不会自动重新拨号。浏览器版继续在切后台时挂断，不能使用 Android 的保活能力。
 
 ## 开发
 
@@ -95,7 +95,7 @@ npm run android:build
 - GET /api/plugin/kira-ai-plugin-phone-call/ringback/audio，Bearer 认证，返回音频文件；204 表示插件已关闭拨号音。音频仅缓存在内存，不保存到设备或打包进 APK。
 - GET /api/sessions，Bearer 认证，只选 kind=im、internal_id 非空且 session_type 为 dm/gm 的会话。
 - WebSocket /ws/plugin/kira-ai-plugin-phone-call/call?token=JWT。连接后发送 { type: start, session_id }，重连时发送 { type: start, call_id }。
-- bound 校验服务端通话 ID 与关联会话；ready 才允许收音和计时，ready.busy=true 时等待当前回复结束。
+- bound 校验服务端通话 ID 与关联会话；ready 才允许收音和计时，ready.interruptible=true 时支持开口打断。客户端检测到持续约 200 毫秒的语音后停止播放，发送 interrupt，并忽略 interrupted 确认前的旧音频和状态。旧插件未声明此能力时，回复期间仍暂停收音。
 - 客户端发送完整二进制 WebM，紧接着发送 { type: audio_end, mime, utterance_id }，单句不超过 8 MiB；不重传未完成的音频。
 - availability.available 控制空闲结果播报；listening 仅在麦克风未静音、等待用户说话时为 true。麦克风静音且空闲时发送 available=true/listening=false；用户说话、思考、播放与清除上下文时发送两者 false。
 - `caption.delta` 追加到当前字幕草稿，`transcript` 确认最终文本，`discard` 撤销未确认的字幕和语音。

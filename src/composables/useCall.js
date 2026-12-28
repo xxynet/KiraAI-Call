@@ -332,6 +332,33 @@ function playbackDone(id, status) {
   if (socket?.isOpen() && state.callReady)
     socket.sendControl("playback_done", { id, status });
 }
+let interruptible = false;
+let interruptPending = false;
+
+function monitorReply() {
+  if (interruptible && state.callReady && !state.muted && !state.clearing)
+    recorder.resume();
+  else {
+    recorder.pause();
+    state.voice = false;
+  }
+}
+
+function interruptReply() {
+  if (
+    !interruptible || interruptPending || !state.callReady || state.muted ||
+    state.clearing || (!busy.value && !player.isPlaying())
+  ) return;
+  interruptPending = true;
+  socket.sendControl("interrupt");
+  player.stop();
+  removeDraft();
+  cancelReplayTimer();
+  clearTimeout(responseTimer);
+  busy.value = false;
+  state.status = "listening";
+}
+
 function listen() {
   if (
     !state.active ||
@@ -413,6 +440,13 @@ function waitForReplay() {
 
 function handleMessage(data) {
   if (!state.active || !data || typeof data !== "object") return;
+  if (data.type === "interrupted") {
+    interruptPending = false;
+    return;
+  }
+  if (interruptPending && [
+    "status", "caption", "discard", "clip", "chunk", "clip_end", "reply_end", "audio",
+  ].includes(data.type)) return;
   if (replayTimer != null) {
     if (["caption", "chunk", "clip", "clip_end", "transcript"].includes(data.type))
       waitForReplay();
@@ -422,6 +456,9 @@ function handleMessage(data) {
   if (data.type === "ready") {
     ringback.stop();
     state.callReady = true;
+    interruptPending = false;
+    interruptible = data.interruptible === true;
+    if (data.busy || player.isPlaying()) monitorReply();
     busy.value = data.busy === true;
     clearTimeout(responseTimer);
     if (connectedAt === null) {
@@ -446,8 +483,7 @@ function handleMessage(data) {
     if (["thinking", "speaking"].includes(data.state)) {
       busy.value = true;
       availability(false);
-      recorder.pause();
-      state.voice = false;
+      monitorReply();
       state.status = data.state;
       pendingTimeout();
     }
@@ -497,8 +533,7 @@ function handleMessage(data) {
       return;
     }
     if (data.id != null) receivedAudio.add(data.id);
-    recorder.pause();
-    state.voice = false;
+    monitorReply();
     availability(false);
     player.enqueue(data.data, data.mime, data.id);
   } else if (data.type === "ended") {
@@ -549,9 +584,13 @@ async function startCall() {
   recorder = createRecorder({
     externalClock: supportsBackgroundCall(),
     onUtterance: utterance,
+    isReplying: () => busy.value || player.isPlaying(),
     onActivity: (value) => {
       state.voice = value;
-      if (value) availability(false);
+      if (value) {
+        availability(false);
+        interruptReply();
+      }
     },
     onLevel: (value) => {
       state.level = value;
@@ -569,8 +608,7 @@ async function startCall() {
         return;
       }
       if (playing) {
-        state.voice = false;
-        recorder.pause();
+        monitorReply();
         availability(false);
         state.status = "speaking";
       } else listen();
@@ -718,6 +756,7 @@ function toggleMute() {
   if (!state.active || !state.callReady || !socket?.isOpen()) return;
   state.muted = !state.muted;
   recorder?.mute(state.muted);
+  if (busy.value || player.isPlaying()) monitorReply();
   listen();
 }
 function toggleAudio() {
