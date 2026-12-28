@@ -4,6 +4,7 @@ export function createRecorder({
   onLevel,
   onError,
   externalClock = false,
+  isReplying = () => false,
 }) {
   let stream,
     recorder,
@@ -87,17 +88,21 @@ export function createRecorder({
     onLevel(Math.min(1, rms * 12));
     const now = performance.now();
     if (!speech) {
-      noise = Math.min(0.03, noise * 0.95 + rms * 0.05);
-      if (rms >= Math.max(0.018, noise * 2.5)) {
+      const replying = isReplying();
+      if (rms >= Math.max(replying ? 0.04 : 0.018, noise * 2.5)) {
         loudAt ??= now;
-        if (now - loudAt >= 100) {
+        if (now - loudAt >= (replying ? 200 : 100)) {
           speech = true;
           speechAt = now;
           quietAt = null;
           onActivity(true);
         }
-      } else loudAt = null;
-      if (segmentAt !== null && now - segmentAt >= 3000) stop(false);
+      } else {
+        noise = Math.min(0.03, noise * 0.95 + rms * 0.05);
+        loudAt = null;
+      }
+      if (!speech && loudAt === null && segmentAt !== null && now - segmentAt >= 3000)
+        stop(false);
     } else {
       if (rms <= Math.max(0.012, noise * 1.6)) quietAt ??= now;
       else quietAt = null;
